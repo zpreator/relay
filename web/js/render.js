@@ -28,6 +28,11 @@ function meta(item, extra = '') {
 const why = (item) => (item.llm?.why ? `<p class="why"><span>AI ›</span> ${esc(item.llm.why)}</p>` : '');
 
 function media(item, { trueColor = false } = {}) {
+  const vid = (item.media || []).find((m) => m.type === 'video' && safeSrc(m.url));
+  if (vid) {
+    const poster = safeSrc(vid.poster);
+    return `<div class="media n1"><div class="vid"><video controls playsinline preload="none" src="${esc(safeSrc(vid.url))}"${poster ? ` poster="${esc(poster)}"` : ''}></video></div></div>`;
+  }
   const imgs = (item.media || []).filter((m) => m.type === 'image' && safeSrc(m.url));
   if (!imgs.length) return '';
   const n = Math.min(imgs.length, 4);
@@ -143,7 +148,7 @@ export function renderStrip(shorts) {
     <div class="strip-head"><span>// SHORTS INTERCEPTED</span><button data-goto-shorts>VIEW ALL ›</button></div>
     <div class="strip-row">${shorts.map((s) => {
       const poster = safeSrc(s.media?.[0]?.poster || s.media?.[0]?.url);
-      return `<button class="tile" data-short="${esc(s.id)}" aria-label="Short by ${esc(s.author?.handle || '')}">
+      return `<button class="tile${poster ? '' : ' nosignal'}" data-short="${esc(s.id)}" aria-label="Short by ${esc(s.author?.handle || '')}">
         ${poster ? `<img src="${esc(poster)}" alt="" loading="lazy">` : ''}${srcTag(s.source)}
         <span class="cap">${esc(s.author?.handle || '')}</span></button>`;
     }).join('')}</div></section>`;
@@ -156,7 +161,7 @@ export function renderShort(item) {
   return `<article class="short" data-id="${esc(item.id)}" data-author="${esc(item.author?.handle || '')}">
     <div class="short-media${video ? '' : ' nosignal'}">
       ${video
-        ? `<video src="${esc(video)}" ${poster ? `poster="${esc(poster)}"` : ''} muted playsinline loop preload="none"></video>`
+        ? `<video src="${esc(video)}${poster ? '' : '#t=0.1'}" ${poster ? `poster="${esc(poster)}"` : ''} muted playsinline loop preload="${poster ? 'none' : 'metadata'}"></video>`
         : poster ? `<img src="${esc(poster)}" alt="">` : ''}
     </div>
     <div class="short-frame"><span class="rec">● REC</span><span class="tc">00:00:00</span></div>

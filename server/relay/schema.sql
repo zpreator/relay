@@ -1,0 +1,69 @@
+-- Relay schema. Idempotent: applied at every start under an advisory lock.
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE IF NOT EXISTS items (
+  id            text PRIMARY KEY,
+  collector     text NOT NULL,
+  source        text NOT NULL,
+  external_id   text NOT NULL,
+  kind          text NOT NULL DEFAULT 'post',   -- post | short | video | event | cluster | brief | score
+  tabs          text[] NOT NULL DEFAULT '{}',
+  title         text,
+  body          text,
+  url           text,
+  author_name   text,
+  author_handle text,
+  posted_at     timestamptz NOT NULL,
+  fetched_at    timestamptz NOT NULL DEFAULT now(),
+  media         jsonb NOT NULL DEFAULT '[]',
+  metrics       jsonb NOT NULL DEFAULT '{}',
+  discovery     boolean NOT NULL DEFAULT false,
+  weight        real NOT NULL DEFAULT 1,
+  llm           jsonb,                          -- set by the ranking worker
+  embedding     vector,                         -- dimension fixed once the model is chosen
+  lease_until   timestamptz,
+  UNIQUE (source, external_id)
+);
+CREATE INDEX IF NOT EXISTS items_posted   ON items (posted_at DESC);
+CREATE INDEX IF NOT EXISTS items_tabs     ON items USING gin (tabs);
+CREATE INDEX IF NOT EXISTS items_unscored ON items (fetched_at DESC) WHERE llm IS NULL;
+CREATE INDEX IF NOT EXISTS items_collector ON items (collector, fetched_at DESC);
+
+CREATE TABLE IF NOT EXISTS seen (
+  item_id text PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS dropped (
+  item_id text PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS mutes (
+  handle text PRIMARY KEY,
+  at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS feedback (
+  id      bigserial PRIMARY KEY,
+  item_id text,
+  action  text NOT NULL,
+  author  text,
+  at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS collectors (
+  id        text PRIMARY KEY,
+  name      text NOT NULL,
+  node      text NOT NULL,                      -- SRV | WIN
+  last_run  timestamptz,
+  next_run  timestamptz,
+  state     text NOT NULL DEFAULT 'ok',         -- ok | stale | down
+  note      text,
+  items_24h integer NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS worker (
+  id    integer PRIMARY KEY DEFAULT 1,
+  node  text,
+  state text,
+  note  text,
+  gpu   jsonb,
+  queue integer,
+  at    timestamptz
+);

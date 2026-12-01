@@ -1,6 +1,62 @@
+# Relay stack on the sandbox LXC. Secrets live in .env next to this file (never committed):
+#   POSTGRES_PASSWORD=...   WORKER_TOKEN=...
 services:
   web:
     build: .
     ports:
       - "3005:80"
+    volumes:
+      - /media/YouTube:/srv/media/YouTube:ro
+      - /media/Relay:/srv/media/Relay:ro
+    depends_on:
+      - api
     restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    command: uvicorn relay.api:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips "*"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://relay:${POSTGRES_PASSWORD}@db:5432/relay
+      MEDIA_DIR: /data/media
+    volumes:
+      - /media/Relay:/data/media
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  collector:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    command: python -m relay.collect
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://relay:${POSTGRES_PASSWORD}@db:5432/relay
+      CACHECOW_DIR: /cachecow
+    volumes:
+      - /media/YouTube:/cachecow:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: pgvector/pgvector:0.8.0-pg17
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_DB: relay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - relay-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U relay -d relay"]
+      interval: 5s
+      retries: 30
+    restart: unless-stopped
+
+volumes:
+  relay-db:
