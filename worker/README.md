@@ -26,7 +26,8 @@ C:\relay\venv\Scripts\python.exe -m relay_worker doctor
 | `doctor` | Checks Python, packages, Chromium, config, GPU, folders, token file and server. Changes nothing, prints no secrets. | built |
 | `login` | Opens the worker's own Chromium profile (visible) on the Instagram, X and LinkedIn sign-in pages; waits until you close it. Run as `relay`. | built |
 | `once export-cookies` | Writes the profile's cookies for those sites to `C:\relay\secrets\cookies.txt` (Netscape format, for gallery-dl) and prints a count and signed-in yes/no per site, never values. Run as `relay`. | built |
-| `once <other job>` | `guard`, `instagram --dry-run`, ... | steps 4, 6 |
+| `once <collector> --dry-run` | `instagram`, `x` (Following), `x-foryou`, `linkedin`: read the feed headless, write posts to `C:\relay\logs\dryrun\` and the captured JSON to `logs\snapshots\`; sends nothing. Run as `relay`. | built |
+| `once guard` | Game guard. | step 4 |
 | `run` | The long-running worker loop started by Task Scheduler. | step 7 |
 
 Config is read from `--config`, then `$RELAY_CONFIG`, then `C:\relay\config.toml`.
@@ -42,5 +43,19 @@ From your own account:
 runas /user:relay "cmd /k C:\relay\venv\Scripts\relay-worker.exe login && C:\relay\venv\Scripts\relay-worker.exe once export-cookies"
 ```
 
-Enter the relay password, sign in to the three sites in the window that opens, close it, and the
-second window shows the cookie counts. Redo this whenever a collector reports `LOGIN NEEDED`.
+Enter the relay password, sign in to the three sites in the window that opens, dismiss any pop-ups
+(Instagram's "Turn on Notifications": Not Now), close it, and the second window shows the cookie
+counts. Redo this whenever a collector reports `LOGIN NEEDED` or `BLOCKED BY POP-UP`.
+
+## Collectors
+
+Read-only: open the feed, select the tab (X only), scroll with random pauses. No likes, follows,
+posts, or other clicks. Each run stops at once on a sign-in wall or CAPTCHA (`LOGIN NEEDED`), an
+HTTP 429 (`RATE LIMITED`), or a pop-up Escape can't close (`BLOCKED BY POP-UP`). Messaging
+responses (DMs, inboxes, contact pickers) are never parsed or saved.
+
+| Collector | Where posts come from | Cap |
+| --- | --- | --- |
+| `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
+| `x` / `x-foryou` | `HomeLatestTimeline` / `HomeTimeline` GraphQL; quoted and reposted tweets stay inside their post | 150 / 100 |
+| `linkedin` | Page markup (`data-view-name` elements): LinkedIn's web app sends no feed JSON. Times come from "8h •" labels, so they are approximate; text behind "…more" may be cut short; post URLs only when the page carries an activity id | 80 |
