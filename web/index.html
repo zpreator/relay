@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" data-theme="green" data-fx="on" data-phosphor="on">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Relay</title>
+  <meta name="description" content="Personal signal terminal: one feed for news, people, sports, tech and shorts.">
+  <meta name="theme-color" content="#030603">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Relay">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,600;1,400&family=VT323&display=swap">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body data-tab="mixed">
+  <div id="boot" class="boot" hidden aria-hidden="true"></div>
+
+  <header class="hud">
+    <div class="hud-left">
+      <button class="logo" id="logo" aria-label="Relay, back to top">RELAY<span class="cursor">_</span></button>
+      <span class="sim" id="sim" hidden title="Simulation mode: showing mock data">SIM</span>
+      <span class="hud-sub" id="tabTitle"></span>
+    </div>
+    <div class="hud-right">
+      <button class="uplink" id="uplinkBtn" aria-haspopup="dialog"><span class="dot"></span><span id="uplinkText">UPLINK --/--</span></button>
+      <span class="clock" id="clock" aria-label="Current time">--:--</span>
+      <button class="tracker" id="refreshBtn" aria-label="Refresh feed" title="Refresh (R)"></button>
+      <button class="cfg" id="settingsBtn" aria-label="Settings" aria-haspopup="dialog">CFG</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Channels"></nav>
+
+  <main id="main">
+    <section class="feed" id="feed" aria-live="polite"></section>
+    <section class="shorts" id="shorts" hidden aria-label="Shorts"></section>
+  </main>
+
+  <dialog id="statusDlg" aria-labelledby="statusTitle">
+    <div class="dlg-head"><span id="statusTitle">UPLINK STATUS</span><button data-close aria-label="Close">✕</button></div>
+    <div class="dlg-body" id="statusBody"></div>
+  </dialog>
+
+  <dialog id="settingsDlg" aria-labelledby="settingsTitle">
+    <div class="dlg-head"><span id="settingsTitle">TERMINAL CONFIG</span><button data-close aria-label="Close">✕</button></div>
+    <div class="dlg-body">
+      <div class="set-row"><span>PHOSPHOR</span>
+        <div class="seg" data-set="theme"><button data-v="green">GREEN</button><button data-v="amber">AMBER</button></div></div>
+      <div class="set-row"><span>CRT EFFECTS</span>
+        <div class="seg" data-set="fx"><button data-v="on">ON</button><button data-v="off">OFF</button></div></div>
+      <div class="set-row"><span>TINT IMAGES</span>
+        <div class="seg" data-set="phosphor"><button data-v="on">ON</button><button data-v="off">OFF</button></div></div>
+      <div class="set-row"><span>BOOT SEQUENCE</span><button class="btn" id="replayBoot">REPLAY</button></div>
+      <p class="dim small" id="dataMode"></p>
+      <p class="dim small">KEYS: J/K NEXT/PREV · R REFRESH · 1–6 CHANNELS</p>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

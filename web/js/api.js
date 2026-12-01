@@ -1,0 +1,40 @@
+// Thin client for the Relay backend. Contract: docs/api.md
+import { CONFIG } from './config.js';
+import * as mock from './mock.js';
+
+const params = new URLSearchParams(location.search);
+export const MOCK = params.has('mock') ? params.get('mock') !== '0' : CONFIG.mock;
+
+async function call(path, opts = {}) {
+  const res = await fetch(path, {
+    credentials: 'same-origin', // Cloudflare Access cookie
+    ...opts,
+    headers: { Accept: 'application/json', ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...opts.headers },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.status === 204 ? null : res.json();
+}
+
+const post = (path, body) => call(path, { method: 'POST', body: JSON.stringify(body) });
+
+export const api = {
+  /** @returns {Promise<{items: object[], next_cursor: string|null}>} */
+  feed(tab, cursor) {
+    if (MOCK) return mock.feed(tab, cursor, CONFIG.pageSize);
+    const q = new URLSearchParams({ tab, limit: String(CONFIG.pageSize) });
+    if (cursor) q.set('cursor', cursor);
+    return call(`/api/feed?${q}`);
+  },
+  status() {
+    return MOCK ? mock.status() : call('/api/status');
+  },
+  /** action: up | unup | down | undo | more | mute | unmute | open */
+  feedback(itemId, action, extra = {}) {
+    if (MOCK) return Promise.resolve({ ok: true });
+    return post('/api/feedback', { item_id: itemId, action, ...extra });
+  },
+  seen(itemIds) {
+    if (MOCK || !itemIds.length) return Promise.resolve();
+    return post('/api/seen', { item_ids: itemIds });
+  },
+};

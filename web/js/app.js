@@ -1,0 +1,449 @@
+import { api, MOCK } from './api.js';
+import { renderItem, renderStrip, srcLabel } from './render.js';
+import { Shorts } from './shorts.js';
+import { esc, ago, hhmm, store, radarSvg } from './util.js';
+
+const TABS = [
+  { id: 'mixed', label: 'MIX', ch: '01', title: 'MIXED SIGNAL' },
+  { id: 'shorts', label: 'SHORTS', ch: '02', title: 'SHORT-FORM INTERCEPTS' },
+  { id: 'personal', label: 'PEOPLE', ch: '03', title: 'PERSONAL // FRIENDS + FAMILY' },
+  { id: 'news', label: 'NEWS', ch: '04', title: 'NEWS // WORLD + NATIONAL' },
+  { id: 'sports', label: 'SPORTS', ch: '05', title: 'SPORTS // SCORES + STORIES' },
+  { id: 'tech', label: 'TECH', ch: '06', title: 'TECH // ML + ENGINEERING' },
+];
+
+const $ = (s) => document.querySelector(s);
+const feedEl = $('#feed');
+const shortsEl = $('#shorts');
+const root = document.documentElement;
+
+/* ---------------- settings ---------------- */
+const settings = {
+  theme: store.get('theme', 'green'),
+  fx: store.get('fx', 'on'),
+  phosphor: store.get('phosphor', 'on'),
+};
+function applySettings() {
+  Object.assign(root.dataset, settings);
+  document.querySelector('meta[name="theme-color"]').content = settings.theme === 'amber' ? '#070402' : '#030603';
+  document.querySelectorAll('.seg').forEach((seg) => {
+    seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(settings[seg.dataset.set] === b.dataset.v)));
+  });
+}
+applySettings();
+
+/* ---------------- toast ---------------- */
+let toastTimer;
+function toast(msg, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button>UNDO</button>' : ''}`;
+  if (undo) t.querySelector('button').onclick = () => { undo(); t.classList.remove('show'); };
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), undo ? 5000 : 2400);
+}
+
+/* ---------------- seen tracking ---------------- */
+const seenSent = new Set();
+const seenQueue = new Set();
+const seenTimers = new Map();
+function markSeen(id) {
+  if (!id || seenSent.has(id)) return;
+  seenSent.add(id);
+  seenQueue.add(id);
+}
+const seenObs = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    const id = e.target.dataset.id;
+    const visible = e.intersectionRatio >= 0.5 || e.intersectionRect.height >= innerHeight * 0.5;
+    if (visible && !seenSent.has(id) && !seenTimers.has(id)) {
+      seenTimers.set(id, setTimeout(() => { seenTimers.delete(id); markSeen(id); e.target.classList.add('seen'); }, 1200));
+    } else if (!visible && seenTimers.has(id)) {
+      clearTimeout(seenTimers.get(id));
+      seenTimers.delete(id);
+    }
+  }
+}, { threshold: [0, 0.25, 0.5] });
+function flushSeen() {
+  if (!seenQueue.size) return;
+  const ids = [...seenQueue];
+  seenQueue.clear();
+  api.seen(ids).catch(() => ids.forEach((i) => seenQueue.add(i)));
+}
+setInterval(flushSeen, 5000);
+document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flushSeen());
+
+/* ---------------- feedback ---------------- */
+function handleAction(kind, card, btn) {
+  const id = card.dataset.id;
+  if (kind === 'up') {
+    const on = btn.getAttribute('aria-pressed') !== 'true';
+    btn.setAttribute('aria-pressed', String(on));
+    api.feedback(id, on ? 'up' : 'unup').catch(() => toast('FEEDBACK NOT SAVED'));
+    if (on) toast('SIGNAL KEPT · RANKING UPDATED');
+  } else if (kind === 'down') {
+    api.feedback(id, 'down').catch(() => toast('FEEDBACK NOT SAVED'));
+    if (card.classList.contains('short')) { toast('SHORT DROPPED'); return; }
+    const saved = card.innerHTML;
+    card.innerHTML = '<div class="dropped"><span>SIGNAL DISCARDED</span><button data-undo>UNDO</button></div>';
+    card.querySelector('[data-undo]').onclick = () => {
+      card.innerHTML = saved;
+      api.feedback(id, 'undo').catch(() => {});
+    };
+  } else if (kind === 'more') {
+    api.feedback(id, 'more').catch(() => toast('FEEDBACK NOT SAVED'));
+    toast('TUNING: MORE LIKE THIS');
+  } else if (kind === 'mute') {
+    const handle = card.dataset.author;
+    const cards = [...document.querySelectorAll('[data-author]')].filter((c) => c.dataset.author === handle);
+    cards.forEach((c) => { c.hidden = true; });
+    api.feedback(id, 'mute', { author: handle }).catch(() => toast('FEEDBACK NOT SAVED'));
+    toast(`MUTED ${handle}`, () => {
+      cards.forEach((c) => { c.hidden = false; });
+      api.feedback(id, 'unmute', { author: handle }).catch(() => {});
+    });
+  } else if (kind === 'open') {
+    api.feedback(id, 'open').catch(() => {});
+  }
+}
+
+/* ---------------- shorts ---------------- */
+const shorts = new Shorts(shortsEl, { api, toast, onAction: handleAction });
+shorts.onSeen = markSeen;
+
+/* ---------------- tabs + feeds ---------------- */
+const states = {};
+let state = null;
+let pendingShortFocus = null;
+
+$('#tabs').innerHTML = TABS.map((t) =>
+  `<button role="tab" data-tab="${t.id}" aria-selected="false" aria-label="${t.title}"><span class="n">${t.ch}</span><span class="l">${t.label}</span></button>`).join('');
+$('#tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tab]');
+  if (b) go(b.dataset.tab);
+});
+
+const currentTab = () => {
+  const h = location.hash.slice(1);
+  return TABS.some((t) => t.id === h) ? h : 'mixed';
+};
+function go(tab) {
+  if (currentTab() === tab) {
+    if (tab === 'shorts') shortsEl.scrollTo({ top: 0, behavior: 'smooth' });
+    else window.scrollTo({ top: 0, behavior: 'smooth' });
+  } else {
+    location.hash = tab;
+  }
+}
+window.addEventListener('hashchange', () => show(currentTab()));
+
+function show(tab) {
+  const meta = TABS.find((t) => t.id === tab);
+  document.querySelectorAll('#tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
+  document.body.dataset.tab = tab;
+  $('#tabTitle').textContent = `CH ${meta.ch} :: ${meta.title}`;
+  document.title = `Relay · ${meta.label}`;
+
+  if (state) state.scroll = window.scrollY;
+
+  if (tab === 'shorts') {
+    feedEl.hidden = true;
+    shortsEl.hidden = false;
+    state = null;
+    shorts.activate(pendingShortFocus);
+    pendingShortFocus = null;
+    return;
+  }
+  shorts.deactivate();
+  shortsEl.hidden = true;
+  feedEl.hidden = false;
+
+  let s = states[tab];
+  if (!s) s = states[tab] = { tab, meta, items: [], cursor: null, done: false, loading: false, error: false, filter: 'all', scroll: 0 };
+  state = s;
+  renderShell(s);
+  if (s.items.length) {
+    appendItems(s, s.items);
+    renderEnd(s);
+    requestAnimationFrame(() => window.scrollTo(0, s.scroll));
+  } else {
+    window.scrollTo(0, 0);
+    loadMore();
+  }
+}
+
+function renderShell(s) {
+  feedEl.innerHTML = `
+    <div class="feed-head">
+      <div class="ch">&gt; CHANNEL ${s.meta.ch} :: ${esc(s.meta.title)}</div>
+      <div class="ch-sub"><span id="count">0</span> SIGNALS · RANKED BY PRIORITY</div>
+      ${MOCK ? '<div class="sim-note">SIMULATION MODE · MOCK DATA · NO BACKEND CONNECTED</div>' : ''}
+      <div class="chips" id="chips" role="toolbar" aria-label="Filter by source"></div>
+    </div>
+    <div id="list"></div>
+    <div id="sentinel" aria-hidden="true"></div>
+    <div id="end"></div>`;
+  sentinelObs.disconnect();
+  sentinelObs.observe($('#sentinel'));
+}
+
+function appendItems(s, items) {
+  const list = $('#list');
+  // Shorts inside a text feed collapse into one horizontal strip at the first short's position.
+  const shortItems = items.filter((i) => i.kind === 'short');
+  let html = '';
+  let stripDone = false;
+  for (const it of items) {
+    if (it.kind === 'short') {
+      if (!stripDone) { html += renderStrip(shortItems); stripDone = true; }
+      continue;
+    }
+    html += renderItem(it);
+  }
+  list.insertAdjacentHTML('beforeend', html);
+  list.querySelectorAll('.card:not([data-obs])').forEach((c) => {
+    c.dataset.obs = '1';
+    seenObs.observe(c);
+    const t = c.querySelector('.text.clamp');
+    if (t && t.scrollHeight > t.clientHeight + 4) t.insertAdjacentHTML('afterend', '<button class="expand">EXPAND ▾</button>');
+  });
+  $('#count').textContent = s.items.filter((i) => i.kind !== 'short').length + (s.items.some((i) => i.kind === 'short') ? 1 : 0);
+  renderChips(s);
+  applyFilter(s);
+}
+
+function renderChips(s) {
+  const sources = [...new Set(s.items.filter((i) => i.kind !== 'short').map((i) => i.source))];
+  const el = $('#chips');
+  if (sources.length < 2) { el.innerHTML = ''; return; }
+  el.innerHTML = ['all', ...sources].map((src) =>
+    `<button class="chip" data-filter="${esc(src)}" aria-pressed="${s.filter === src}">${src === 'all' ? 'ALL' : esc(srcLabel(src))}</button>`).join('');
+}
+
+function applyFilter(s) {
+  $('#list').querySelectorAll(':scope > [data-source]').forEach((el) => {
+    el.classList.toggle('filtered', s.filter !== 'all' && el.dataset.source !== s.filter);
+    el.style.display = el.classList.contains('filtered') ? 'none' : '';
+  });
+}
+
+function renderEnd(s) {
+  const end = $('#end');
+  if (!end) return;
+  if (s.loading) end.innerHTML = '<div class="scanning">SCANNING</div>';
+  else if (s.error) end.innerHTML = '<div class="err">UPLINK LOST<br><button class="btn" data-retry>RETRY</button></div>';
+  else if (s.done) {
+    const next = statusData?.next_sweep ? hhmm(new Date(statusData.next_sweep)) : '--:--';
+    end.innerHTML = `<div class="eot">${radarSvg()}<b>END OF TRANSMISSION</b>YOU'RE CAUGHT UP · NEXT SWEEP ${esc(next)}</div>`;
+  } else end.innerHTML = '';
+}
+
+async function loadMore() {
+  const s = state;
+  if (!s || s.loading || s.done) return;
+  s.loading = true;
+  s.error = false;
+  renderEnd(s);
+  try {
+    const r = await api.feed(s.tab, s.cursor);
+    s.items.push(...r.items);
+    s.cursor = r.next_cursor;
+    s.done = !r.next_cursor;
+    if (state === s) appendItems(s, r.items);
+  } catch {
+    s.error = true;
+  } finally {
+    s.loading = false;
+    if (state === s) {
+      renderEnd(s);
+      // sentinel may still be on screen (short pages): keep going
+      const sen = $('#sentinel');
+      if (!s.done && !s.error && sen && sen.getBoundingClientRect().top < innerHeight + 800) loadMore();
+    }
+  }
+}
+
+const sentinelObs = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) loadMore(); }, { rootMargin: '800px 0px' });
+
+feedEl.addEventListener('click', (e) => {
+  const chip = e.target.closest('.chip');
+  if (chip && state) {
+    state.filter = chip.dataset.filter;
+    renderChips(state);
+    applyFilter(state);
+    return;
+  }
+  const tile = e.target.closest('[data-short]');
+  if (tile) { pendingShortFocus = tile.dataset.short; go('shorts'); return; }
+  if (e.target.closest('[data-goto-shorts]')) { go('shorts'); return; }
+  if (e.target.closest('[data-retry]')) { loadMore(); return; }
+  const exp = e.target.closest('.expand');
+  if (exp) { exp.previousElementSibling?.classList.remove('clamp'); exp.remove(); return; }
+  const img = e.target.closest('.img');
+  if (img) { img.classList.toggle('true'); return; }
+  const act = e.target.closest('[data-act]');
+  const card = act?.closest('[data-id]');
+  if (act && card) handleAction(act.dataset.act, card, act);
+});
+
+/* ---------------- refresh ---------------- */
+async function refresh() {
+  const btn = $('#refreshBtn');
+  btn.classList.add('busy');
+  const tab = currentTab();
+  try {
+    await loadStatus();
+    if (tab === 'shorts') { shorts.reset(); await shorts.activate(); }
+    else { delete states[tab]; state = null; show(tab); }
+    toast('SWEEP COMPLETE');
+  } finally {
+    setTimeout(() => btn.classList.remove('busy'), 600);
+  }
+}
+$('#refreshBtn').innerHTML = radarSvg();
+$('#refreshBtn').addEventListener('click', refresh);
+$('#logo').addEventListener('click', () => go(currentTab()));
+
+/* ---------------- status ---------------- */
+let statusData = null;
+async function loadStatus() {
+  try {
+    statusData = await api.status();
+  } catch {
+    statusData = null;
+  }
+  renderStatus();
+  return statusData;
+}
+
+function renderStatus() {
+  const btn = $('#uplinkBtn');
+  const st = statusData;
+  btn.classList.remove('warn', 'down');
+  if (!st) {
+    $('#uplinkText').textContent = 'UPLINK LOST';
+    btn.classList.add('down');
+    $('#statusBody').innerHTML = '<p class="err">CANNOT REACH CHUNKRAT</p>';
+    return;
+  }
+  const cs = st.collectors || [];
+  const ok = cs.filter((c) => c.state === 'ok').length;
+  $('#uplinkText').textContent = `UPLINK ${ok}/${cs.length}`;
+  if (cs.some((c) => c.state === 'down')) btn.classList.add('down');
+  else if (ok < cs.length) btn.classList.add('warn');
+
+  const w = st.worker;
+  $('#statusBody').innerHTML = `
+    <table class="st-table">
+      <thead><tr><th>SOURCE</th><th>NODE</th><th>LAST</th><th>24H</th><th>STATE</th></tr></thead>
+      <tbody>${cs.map((c) => `<tr>
+        <td>${esc(c.name)}</td><td class="dim">${esc(c.node)}</td><td>${esc(ago(c.last_run))}</td>
+        <td>${esc(c.items_24h)}</td><td class="st-${esc(c.state)}">${esc(String(c.state).toUpperCase())}</td></tr>`).join('')}
+      </tbody>
+    </table>
+    ${w ? `<div class="worker">RANKING WORKER · ${esc(w.node)}<br>
+      <span class="${w.state === 'running' ? '' : 'warn'}">${esc(String(w.state).toUpperCase())}</span>${w.note ? ` · ${esc(w.note)}` : ''}<br>
+      <span class="dim">QUEUE: ${esc(w.queue ?? 0)} UNSCORED</span></div>` : ''}
+    <p class="dim small">NEXT SWEEP ${st.next_sweep ? esc(hhmm(new Date(st.next_sweep))) : '--:--'}</p>`;
+}
+
+/* ---------------- dialogs ---------------- */
+$('#uplinkBtn').addEventListener('click', () => $('#statusDlg').showModal());
+$('#settingsBtn').addEventListener('click', () => $('#settingsDlg').showModal());
+document.querySelectorAll('dialog').forEach((d) => {
+  d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
+});
+document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  settings[seg.dataset.set] = b.dataset.v;
+  store.set(seg.dataset.set, b.dataset.v);
+  applySettings();
+}));
+$('#replayBoot').addEventListener('click', () => { $('#settingsDlg').close(); boot(true); });
+$('#dataMode').textContent = MOCK ? 'DATA SOURCE: SIMULATION (MOCK)' : 'DATA SOURCE: LIVE API';
+$('#sim').hidden = !MOCK;
+
+/* ---------------- clock ---------------- */
+const tickClock = () => { $('#clock').textContent = hhmm(); };
+tickClock();
+setInterval(tickClock, 15000);
+
+/* ---------------- keyboard ---------------- */
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (/^[1-6]$/.test(k)) { go(TABS[+k - 1].id); return; }
+  if (k === 'r') { refresh(); return; }
+  if (k !== 'j' && k !== 'k') return;
+  const dir = k === 'j' ? 1 : -1;
+  if (currentTab() === 'shorts') { shorts.step(dir); return; }
+  const cards = [...feedEl.querySelectorAll('#list > .card, #list > .strip')].filter((c) => c.style.display !== 'none' && !c.hidden);
+  const off = (parseFloat(getComputedStyle(root).getPropertyValue('--hud-h')) || 52) + 70;
+  const y = window.scrollY + off;
+  const target = dir > 0
+    ? cards.find((c) => c.offsetTop > y + 4)
+    : [...cards].reverse().find((c) => c.offsetTop < y - 4);
+  if (target) window.scrollTo({ top: target.offsetTop - off + 10, behavior: 'smooth' });
+});
+
+/* ---------------- boot sequence ---------------- */
+async function boot(force = false) {
+  let done = false;
+  try { done = sessionStorage.getItem('relay.booted') === '1'; } catch { /* ignore */ }
+  if (!force && (done || matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+  try { sessionStorage.setItem('relay.booted', '1'); } catch { /* ignore */ }
+
+  const st = statusData;
+  const dots = (name) => `${name} `.padEnd(22, '.');
+  const lines = [
+    ['RELAY // PERSONAL SIGNAL TERMINAL', 'hi'],
+    ['NODE CHUNKRAT · INTERFACE REV 0.1', 'd'],
+    ['', ''],
+    [`${dots('DISPLAY')} OK`, 'ok'],
+    [`${dots('CHUNKRAT UPLINK')} ${st ? 'OK' : 'NO CARRIER'}`, st ? 'ok' : 'bad'],
+    ...(st?.collectors || []).map((c) => [
+      `${dots(c.name)} ${c.state === 'ok' ? 'OK' : String(c.state).toUpperCase()}  ${String(c.items_24h).padStart(4)} NEW`,
+      c.state === 'ok' ? 'ok' : c.state === 'stale' ? 'warn' : 'bad',
+    ]),
+    ...(st?.worker ? [[`${dots('RANKING WORKER')} ${String(st.worker.state).toUpperCase()}`, st.worker.state === 'running' ? 'ok' : 'warn']] : []),
+    ['', ''],
+    ...(st?.priority ? [[`PRIORITY ONE: ${st.priority}`, 'warn']] : []),
+    ['READY.', 'ok'],
+  ];
+
+  const el = $('#boot');
+  el.hidden = false;
+  el.classList.remove('out');
+  el.innerHTML = '<div class="lines"></div><div class="skip">TAP TO SKIP</div>';
+  const out = el.querySelector('.lines');
+  let skip = false;
+  const finish = () => {
+    if (skip) return;
+    skip = true;
+    el.classList.add('out');
+    setTimeout(() => { el.hidden = true; }, 460);
+  };
+  el.onclick = finish;
+  const onKey = () => { finish(); document.removeEventListener('keydown', onKey); };
+  document.addEventListener('keydown', onKey);
+
+  for (const [text, cls] of lines) {
+    if (skip) return;
+    out.insertAdjacentHTML('beforeend', `<div class="${cls}">${esc(text) || '&nbsp;'}</div>`);
+    await new Promise((r) => setTimeout(r, text ? 85 : 40));
+  }
+  await new Promise((r) => setTimeout(r, 450));
+  finish();
+}
+
+/* ---------------- start ---------------- */
+(async () => {
+  await loadStatus();
+  boot();
+  show(currentTab());
+})();
+
+if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('nosw')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
