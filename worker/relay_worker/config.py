@@ -1,0 +1,83 @@
+"""Load config.toml. Secrets never live here; they are read from <root>/secrets at the moment of use."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_ROOT = Path(r"C:\relay")
+ENV_VAR = "RELAY_CONFIG"
+
+
+class ConfigError(Exception):
+    """config.toml exists but can't be read or parsed."""
+
+
+@dataclass
+class Config:
+    root: Path = DEFAULT_ROOT
+    server_url: str = ""
+    server_timeout_s: float = 10.0
+    llm_enabled: bool = False
+    games: list[str] = field(default_factory=list)
+    source: Path | None = None  # the file it was loaded from; None = built-in defaults
+
+    @property
+    def profile_dir(self) -> Path:
+        return self.root / "profile"
+
+    @property
+    def browsers_dir(self) -> Path:
+        """Playwright's Chromium, shared by every Windows user (default is per-user AppData)."""
+        return self.root / "browsers"
+
+    @property
+    def secrets_dir(self) -> Path:
+        return self.root / "secrets"
+
+    @property
+    def state_dir(self) -> Path:
+        return self.root / "state"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.root / "logs"
+
+    @property
+    def token_file(self) -> Path:
+        return self.secrets_dir / "worker-token.txt"
+
+
+def config_path(explicit: str | None = None) -> Path:
+    """--config wins, then $RELAY_CONFIG, then C:\\relay\\config.toml."""
+    if explicit:
+        return Path(explicit)
+    if os.environ.get(ENV_VAR):
+        return Path(os.environ[ENV_VAR])
+    return DEFAULT_ROOT / "config.toml"
+
+
+def load(explicit: str | None = None) -> Config:
+    """Load the config file; a missing file gives the defaults (doctor reports it)."""
+    path = config_path(explicit)
+    if not path.exists():
+        return Config()
+    try:
+        # utf-8-sig: Windows PowerShell 5.1 and some editors save TOML with a BOM, which tomllib rejects.
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        raise ConfigError(f"{path}: {e}") from None
+    paths = data.get("paths", {})
+    server = data.get("server", {})
+    llm = data.get("llm", {})
+    guard = data.get("guard", {})
+    return Config(
+        root=Path(paths.get("root", DEFAULT_ROOT)),
+        server_url=str(server.get("url", "")).rstrip("/"),
+        server_timeout_s=float(server.get("timeout_s", 10.0)),
+        llm_enabled=bool(llm.get("enabled", False)),
+        games=list(guard.get("games", [])),
+        source=path,
+    )

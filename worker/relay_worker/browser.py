@@ -1,0 +1,105 @@
+"""The worker's one persistent Chromium profile (C:\\relay\\profile) and the `login` command.
+
+Chromium encrypts saved cookies with the current Windows user's key (DPAPI), so every command that
+opens this profile must run as the same user: the relay user. Opened as anyone else, the sites
+look signed out.
+"""
+
+from __future__ import annotations
+
+import getpass
+from contextlib import contextmanager
+from typing import Iterator
+
+from .config import Config
+
+# The sites the worker reads, and the cookie whose presence means "signed in".
+SITES: dict[str, dict[str, object]] = {
+    "instagram": {"login_url": "https://www.instagram.com/accounts/login/", "domains": ("instagram.com",), "session_cookie": "sessionid"},
+    "x": {"login_url": "https://x.com/i/flow/login", "domains": ("x.com", "twitter.com"), "session_cookie": "auth_token"},
+    "linkedin": {"login_url": "https://www.linkedin.com/login", "domains": ("linkedin.com",), "session_cookie": "li_at"},
+}
+
+# Keeps the sites' sign-in pages from showing the "controlled by automated software" state.
+_LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
+_IGNORE_DEFAULT_ARGS = ["--enable-automation"]
+
+
+PROFILE_USER = "relay"
+
+
+class ProfileBusy(Exception):
+    """The profile is already open in another Chromium (only one session at a time)."""
+
+
+class WrongUser(Exception):
+    """Opened as a Windows user other than relay: the profile's encryption key would be the wrong user's."""
+
+
+@contextmanager
+def open_profile(cfg: Config, *, headless: bool) -> Iterator["BrowserContext"]:  # noqa: F821
+    from playwright.sync_api import Error, sync_playwright
+
+    user = getpass.getuser()
+    if user.lower() != PROFILE_USER:
+        raise WrongUser(
+            f"running as '{user}'. The browser profile must only be opened as '{PROFILE_USER}': "
+            f"Chromium locks its saved cookies to the Windows user who first opens it."
+        )
+    cfg.profile_dir.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        extra: dict = {}
+        if headless:
+            # Full Chromium's own headless mode, presenting the same user agent as the visible browser the
+            # owner signed in with, so the sites see one consistent device rather than "HeadlessChrome".
+            probe = p.chromium.launch(headless=True, channel="chromium")
+            major = probe.version.split(".")[0]
+            probe.close()
+            extra = {
+                "channel": "chromium",
+                "user_agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36",
+                "viewport": {"width": 1280, "height": 900},
+            }
+        try:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=str(cfg.profile_dir),
+                headless=headless,
+                args=_LAUNCH_ARGS,
+                ignore_default_args=_IGNORE_DEFAULT_ARGS,
+                no_viewport=not headless,
+                **extra,
+            )
+        except Error as e:
+            if "ProcessSingleton" in str(e) or "already in use" in str(e).lower():
+                raise ProfileBusy(f"{cfg.profile_dir} is already open in another Chromium window") from None
+            raise
+        try:
+            yield context
+        finally:
+            try:
+                context.close()
+            except Error:
+                pass  # the user already closed the window
+
+
+def login(cfg: Config) -> int:
+    """Open a visible Chromium on the worker profile with each site's sign-in page; wait for it to close."""
+    try:
+        with open_profile(cfg, headless=False) as context:
+            first = context.pages[0] if context.pages else context.new_page()
+            for i, site in enumerate(SITES.values()):
+                page = first if i == 0 else context.new_page()
+                page.goto(str(site["login_url"]))
+            print("Sign in to Instagram, X and LinkedIn in the browser window (one tab each),")
+            print("finish any 2FA, dismiss any pop-ups (e.g. Instagram's notifications prompt: Not Now),")
+            print("then close the browser window.")
+            context.wait_for_event("close", timeout=0)
+    except ProfileBusy as e:
+        print(f"Can't open the profile: {e}. Close it and try again.")
+        return 1
+    except WrongUser as e:
+        print(f"Can't open the profile: {e}")
+        return 1
+    print("Browser closed. Next: python -m relay_worker once export-cookies")
+    return 0

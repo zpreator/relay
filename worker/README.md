@@ -1,0 +1,61 @@
+# relay-worker
+
+The Windows side of Relay: collectors that need a logged-in browser (Instagram, X, LinkedIn).
+It only makes outgoing calls to the server over the LAN; nothing listens on Windows.
+The LLM layer (embeddings + grading) is on hold for now.
+
+## Setup (on the Windows PC)
+
+```powershell
+C:\relay\venv\Scripts\python.exe -m pip install -r C:\relay\app\worker\requirements.txt
+$env:PLAYWRIGHT_BROWSERS_PATH = 'C:\relay\browsers'   # shared by all Windows users; the worker sets this itself
+C:\relay\venv\Scripts\python.exe -m playwright install chromium
+Copy-Item C:\relay\app\worker\config.toml.example C:\relay\config.toml
+```
+
+## Commands
+
+Run from `C:\relay\app\worker`:
+
+```powershell
+C:\relay\venv\Scripts\python.exe -m relay_worker doctor
+```
+
+| Command | What it does | Status |
+| --- | --- | --- |
+| `doctor` | Checks Python, packages, Chromium, config, GPU, folders, token file and server. Changes nothing, prints no secrets. | built |
+| `login` | Opens the worker's own Chromium profile (visible) on the Instagram, X and LinkedIn sign-in pages; waits until you close it. Run as `relay`. | built |
+| `once export-cookies` | Writes the profile's cookies for those sites to `C:\relay\secrets\cookies.txt` (Netscape format, for gallery-dl) and prints a count and signed-in yes/no per site, never values. Run as `relay`. | built |
+| `once <collector> --dry-run` | `instagram`, `x` (Following), `x-foryou`, `linkedin`: read the feed headless, write posts to `C:\relay\logs\dryrun\` and the captured JSON to `logs\snapshots\`; sends nothing. Run as `relay`. | built |
+| `once guard` | Game guard. | step 4 |
+| `run` | The long-running worker loop started by Task Scheduler. | step 7 |
+
+Config is read from `--config`, then `$RELAY_CONFIG`, then `C:\relay\config.toml`.
+After `pip install -e C:\relay\app\worker`, `relay-worker <command>` works from any folder.
+
+## Signing in (as the relay user)
+
+Chromium encrypts saved cookies with the Windows user's own key, so the profile in `C:\relay\profile`
+must only ever be opened as `relay`; `login` and `export-cookies` refuse to run as anyone else.
+From your own account:
+
+```powershell
+runas /user:relay "cmd /k C:\relay\venv\Scripts\relay-worker.exe login && C:\relay\venv\Scripts\relay-worker.exe once export-cookies"
+```
+
+Enter the relay password, sign in to the three sites in the window that opens, dismiss any pop-ups
+(Instagram's "Turn on Notifications": Not Now), close it, and the second window shows the cookie
+counts. Redo this whenever a collector reports `LOGIN NEEDED` or `BLOCKED BY POP-UP`.
+
+## Collectors
+
+Read-only: open the feed, select the tab (X only), scroll with random pauses. No likes, follows,
+posts, or other clicks. Each run stops at once on a sign-in wall or CAPTCHA (`LOGIN NEEDED`), an
+HTTP 429 (`RATE LIMITED`), or a pop-up Escape can't close (`BLOCKED BY POP-UP`). Messaging
+responses (DMs, inboxes, contact pickers) are never parsed or saved.
+
+| Collector | Where posts come from | Cap |
+| --- | --- | --- |
+| `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
+| `x` / `x-foryou` | `HomeLatestTimeline` / `HomeTimeline` GraphQL; quoted and reposted tweets stay inside their post | 150 / 100 |
+| `linkedin` | Page markup (`data-view-name` elements): LinkedIn's web app sends no feed JSON. Times come from "8h •" labels, so they are approximate; text behind "…more" may be cut short; post URLs only when the page carries an activity id | 80 |
