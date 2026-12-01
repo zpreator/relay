@@ -45,7 +45,8 @@ VALUES (%(id)s, %(collector)s, %(source)s, %(external_id)s, %(kind)s, %(tabs)s, 
 ON CONFLICT (source, external_id) DO {action}
 RETURNING (xmax = 0) AS inserted
 """
-_ON_UPDATE = "UPDATE SET metrics = EXCLUDED.metrics, title = EXCLUDED.title, media = EXCLUDED.media"
+_ON_UPDATE = ("UPDATE SET metrics = EXCLUDED.metrics, title = EXCLUDED.title, media = EXCLUDED.media, "
+              "weight = EXCLUDED.weight")
 
 
 def upsert_items(conn, collector: str, items: list[dict], update: bool = False) -> int:

@@ -34,6 +34,8 @@ def _news(client: httpx.Client, league: str, team: dict | None, weight: float, l
         if not link or not a.get("headline") or a.get("type") == "Media":
             continue
         img = next((i.get("url") for i in a.get("images") or [] if i.get("url")), None)
+        text = f"{a['headline']} {a.get('description') or ''}".lower()
+        named = not team or any(k.lower() in text for k in team.get("keywords") or [team["name"]])
         out.append({
             "source": "espn",
             "external_id": f"news-{a.get('id') or link}",
@@ -45,7 +47,7 @@ def _news(client: httpx.Client, league: str, team: dict | None, weight: float, l
             "author_name": team["name"] if team else label,
             "posted_at": _dt(a.get("published")),
             "media": [{"type": "image", "url": img, "alt": ""}] if img else [],
-            "weight": weight,
+            "weight": weight if named else weight * 0.4,
         })
     return out
 

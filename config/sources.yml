@@ -5,8 +5,7 @@ rss:
   - {name: BBC World, url: "https://feeds.bbci.co.uk/news/world/rss.xml", tabs: [news]}
   - {name: NPR News, url: "https://feeds.npr.org/1001/rss.xml", tabs: [news]}
   - {name: PBS NewsHour, url: "https://www.pbs.org/newshour/feeds/rss/headlines", tabs: [news]}
-  # General sports headlines, ranked well below your teams (see sports: below)
-  - {name: ESPN, url: "https://www.espn.com/espn/rss/news", tabs: [sports], cap: 15, weight: 0.4, discovery: true}
+  # Sports come from the `sports:` section below (your teams only), not a general ESPN feed.
   # Tech / ML
   - {name: Simon Willison, url: "https://simonwillison.net/atom/everything/", tabs: [tech], cap: 15}
   - {name: Hugging Face Blog, url: "https://huggingface.co/blog/feed.xml", tabs: [tech], cap: 10}
@@ -22,6 +21,7 @@ hn:
 # (client id + secret in .env) or the Windows worker's browser. Not collected yet.
 
 # Sports: ESPN team news, live/final/upcoming game cards, F1 results. Times shown in `timezone`.
+# keywords: articles that don't name the team rank at 40% (ESPN's team filter is loose).
 # Weights follow the owner's order of significance (Mammoth > Avalanche > F1 > Jazz > Nuggets > Broncos).
 sports:
   timezone: America/Denver
@@ -29,15 +29,15 @@ sports:
     - league: hockey/nhl
       label: NHL
       teams:
-        - {id: "129764", name: Utah Mammoth, weight: 1.6}
-        - {id: "17", name: Colorado Avalanche, weight: 1.35}
+        - {id: "129764", name: Utah Mammoth, keywords: [Mammoth], weight: 1.6}
+        - {id: "17", name: Colorado Avalanche, keywords: [Avalanche, Avs], weight: 1.35}
     - {league: racing/f1, label: F1, weight: 1.25}
     - league: basketball/nba
       label: NBA
       teams:
-        - {id: "26", name: Utah Jazz, weight: 1.1}
-        - {id: "7", name: Denver Nuggets, weight: 1.0}
+        - {id: "26", name: Utah Jazz, keywords: [Jazz], weight: 1.1}
+        - {id: "7", name: Denver Nuggets, keywords: [Nuggets], weight: 1.0}
     - league: football/nfl
       label: NFL
       teams:
-        - {id: "7", name: Denver Broncos, weight: 0.9}
+        - {id: "7", name: Denver Broncos, keywords: [Broncos], weight: 0.9}

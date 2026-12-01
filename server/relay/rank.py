@@ -32,7 +32,7 @@ def game_factor(board: dict, as_of: datetime) -> float:
     if st == "scheduled":
         return 1.6 if -18 <= hours <= 3 else 0.0
     if st == "final":
-        return 1.4 * 0.5 ** (max(0.0, hours - 3) / 10) if hours < 48 else 0.0
+        return 1.4 * 0.5 ** (max(0.0, hours - 3) / 16) if hours < 48 else 0.0
     return 0.0
 
 
