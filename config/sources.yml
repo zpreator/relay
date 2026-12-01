@@ -1,0 +1,22 @@
+# Server-side sources. Edit and merge to main; the collector reloads this file every run.
+# weight: multiplies the ranking score (1.0 = normal). cap: newest N entries per run.
+rss:
+  # News
+  - {name: BBC World, url: "https://feeds.bbci.co.uk/news/world/rss.xml", tabs: [news]}
+  - {name: NPR News, url: "https://feeds.npr.org/1001/rss.xml", tabs: [news]}
+  - {name: PBS NewsHour, url: "https://www.pbs.org/newshour/feeds/rss/headlines", tabs: [news]}
+  # Sports (add team-specific feeds here)
+  - {name: ESPN, url: "https://www.espn.com/espn/rss/news", tabs: [sports]}
+  # Tech / ML
+  - {name: Simon Willison, url: "https://simonwillison.net/atom/everything/", tabs: [tech], cap: 15}
+  - {name: Hugging Face Blog, url: "https://huggingface.co/blog/feed.xml", tabs: [tech], cap: 10}
+  - {name: Ars Technica, url: "https://feeds.arstechnica.com/arstechnica/index", tabs: [tech], cap: 20}
+  - {name: arXiv cs.LG, url: "https://rss.arxiv.org/rss/cs.LG", tabs: [tech], cap: 40, weight: 0.4, discovery: true}
+
+hn:
+  top: 60          # front-page positions to check
+  min_points: 100  # skip smaller stories
+  weight: 1.0
+
+# Reddit: anonymous access is blocked from this IP (403/429). Needs a Reddit "script" app
+# (client id + secret in .env) or the Windows worker's browser. Not collected yet.

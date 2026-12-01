@@ -18,6 +18,11 @@ python3 -m http.server 8080 -d web   # then open http://localhost:8080
 - `?nosw` skips the service worker (handy while developing).
 - API contract the backend must implement: [docs/api.md](docs/api.md).
 
+## Deploy
+Runs on the sandbox LXC (192.168.0.247) as a docker compose stack on port 3005, served at
+https://relay.puzzleshome.com through the Cloudflare tunnel. A systemd timer (`relay-deploy.timer`)
+fast-forwards `main` every 2 minutes and rebuilds, so **merging to main deploys**.
+
 ## Planned architecture
 - **Server (sandbox LXC):** web + API + Postgres/pgvector, media serving, light collectors
   (RSS, Reddit, HN, Bluesky, CacheCow import).
