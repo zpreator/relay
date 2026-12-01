@@ -16,13 +16,13 @@ function quality(item) {
 
 const time = (item) => `<time datetime="${esc(item.posted_at)}">${esc(ago(item.posted_at))}</time>`;
 
-function meta(item, extra = '') {
+function meta(item, extra = '', { showTime = true } = {}) {
   const a = item.author || {};
   return `<div class="meta">${srcTag(item.source)}${extra}
     ${item.discovery ? '<span class="tag-disc" title="Not from accounts you follow">◇ DISCOVERY</span>' : ''}
     ${a.name ? `<span class="who">${esc(a.name)}</span>` : ''}
     ${a.handle && a.handle !== a.name ? `<span class="handle">${esc(a.handle)}</span>` : ''}
-    <span class="spacer"></span>${quality(item)}${time(item)}</div>`;
+    <span class="spacer"></span>${quality(item)}${showTime ? time(item) : ''}</div>`;
 }
 
 const why = (item) => (item.llm?.why ? `<p class="why"><span>AI ›</span> ${esc(item.llm.why)}</p>` : '');
@@ -125,7 +125,7 @@ function score(item) {
   const top = Math.max(...rows.map((r) => r.score ?? -1));
   const live = s.status === 'live';
   return card(item, 'score',
-    meta(item, `<span>${esc(s.league || '')}</span>${live ? '<span class="live">LIVE</span>' : `<span>${esc(String(s.status || '').toUpperCase())}</span>`}`) +
+    meta({ ...item, author: {} }, `<span>${esc(s.league || '')}</span>${live ? '<span class="live">LIVE</span>' : `<span>${esc(s.status === 'scheduled' ? 'UPCOMING' : String(s.status || '').toUpperCase())}</span>`}`, { showTime: false }) +
     `<table class="board">${rows.map((r) =>
       `<tr class="${r.score === top ? 'lead' : ''}"><td>${esc(r.name)}${r.record ? `<span class="rec">${esc(r.record)}</span>` : ''}</td><td class="pts">${esc(r.score ?? '–')}</td></tr>`).join('')}</table>` +
     (s.period ? `<p class="period">${esc(s.period)}</p>` : '') +

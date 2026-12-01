@@ -259,12 +259,12 @@ details.full .text { margin-top: 6px; }
 .brief li::before { content: "▸"; position: absolute; left: 0; color: var(--fg-dim); }
 
 /* scores */
-.board { width: 100%; border-collapse: collapse; font: 30px/1.15 var(--font-display); letter-spacing: .04em; }
+.board { width: 100%; border-collapse: collapse; font: clamp(20px, 5.6vw, 30px)/1.15 var(--font-display); letter-spacing: .04em; }
 .board td { padding: 2px 0; }
-.board .pts { text-align: right; font-size: 38px; }
+.board .pts { text-align: right; font-size: clamp(26px, 7.5vw, 38px); padding-left: 10px; }
 .board tr { color: var(--fg-dim); }
 .board tr.lead { color: var(--fg-hi); }
-.board .rec { font-size: 16px; color: var(--fg-faint); margin-left: 8px; letter-spacing: .06em; }
+.board .rec { font-size: 16px; color: var(--fg-faint); margin-left: 8px; letter-spacing: .06em; white-space: nowrap; }
 .period { font: 18px/1 var(--font-display); letter-spacing: .1em; color: var(--fg-dim); margin: 6px 0 0; }
 
 /* shorts strip in feeds */
