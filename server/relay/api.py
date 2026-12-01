@@ -1,0 +1,383 @@
+"""Relay HTTP API. Contract: docs/api.md (feed/status/feedback/seen) and the
+Windows worker section of the handoff doc (/api/worker/*)."""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from typing import Literal
+
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi.responses import Response
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
+
+from . import db
+from .rank import TABS, WINDOW, rank
+
+app = FastAPI(title="Relay", docs_url=None, redoc_url=None)
+MEDIA_DIR = pathlib.Path(os.environ.get("MEDIA_DIR", "/data/media"))
+PROFILE = pathlib.Path(__file__).resolve().parent.parent / "config" / "profile.md"
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    db.init()
+
+
+# ---------------------------------------------------------------- feed
+
+_rank_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_rank_lock = threading.Lock()
+
+_CANDIDATES = """
+SELECT id, source, kind, author_handle, author_name, posted_at, weight, metrics, llm
+FROM items i
+WHERE %(tab)s = ANY(tabs)
+  AND posted_at > %(since)s AND posted_at <= %(as_of)s + interval '1 hour'
+  AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
+  AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.item_id = i.id AND s.seen_at < %(as_of)s - interval '30 minutes')
+  AND (author_handle IS NULL OR author_handle NOT IN (SELECT handle FROM mutes))
+  AND COALESCE((llm->>'slop')::boolean, false) = false
+ORDER BY posted_at DESC
+LIMIT 1500
+"""
+
+
+def _ranked(tab: str, as_of: datetime) -> list[str]:
+    key = (tab, as_of.isoformat())
+    with _rank_lock:
+        hit = _rank_cache.get(key)
+        if hit:
+            return hit[1]
+    with db.pool.connection() as conn:
+        rows = conn.execute(_CANDIDATES, {"tab": tab, "as_of": as_of, "since": as_of - WINDOW[tab]}).fetchall()
+    ids = rank(rows, tab, as_of)
+    with _rank_lock:
+        _rank_cache[key] = (time.time(), ids)
+        if len(_rank_cache) > 64:
+            oldest = min(_rank_cache, key=lambda k: _rank_cache[k][0])
+            _rank_cache.pop(oldest, None)
+    return ids
+
+
+def _enc(as_of: datetime, offset: int) -> str:
+    return base64.urlsafe_b64encode(json.dumps({"t": as_of.isoformat(), "o": offset}).encode()).decode()
+
+
+def _dec(cursor: str) -> tuple[datetime, int]:
+    try:
+        d = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+        return datetime.fromisoformat(d["t"]), int(d["o"])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, "bad cursor") from e
+
+
+def to_api(r: dict) -> dict:
+    llm = r["llm"] or {}
+    kind = "post" if r["kind"] == "video" else r["kind"]
+    out = {
+        "id": r["id"],
+        "kind": kind,
+        "source": r["source"],
+        "tabs": r["tabs"],
+        "posted_at": r["posted_at"].isoformat(),
+        "author": {"name": r["author_name"], "handle": r["author_handle"]},
+        "title": r["title"],
+        "text": r["body"],
+        "url": r["url"],
+        "media": r["media"],
+        "metrics": r["metrics"],
+        "discovery": r["discovery"],
+        "llm": {k: llm[k] for k in ("quality", "summary", "why", "tags") if llm.get(k) is not None},
+    }
+    if kind == "event":
+        out["event"] = {"label": llm.get("life_event") or "LIFE EVENT"}
+    return out
+
+
+@app.get("/api/feed")
+def feed(
+    tab: str = "mixed",
+    cursor: str | None = None,
+    limit: int = Query(8, ge=1, le=50),
+):
+    if tab not in TABS:
+        raise HTTPException(400, "unknown tab")
+    as_of, offset = _dec(cursor) if cursor else (db.utcnow().replace(microsecond=0), 0)
+    ids = _ranked(tab, as_of)
+    page = ids[offset: offset + limit]
+    rows: dict[str, dict] = {}
+    if page:
+        with db.pool.connection() as conn:
+            for r in conn.execute(
+                """SELECT * FROM items i WHERE id = ANY(%s)
+                   AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
+                   AND (author_handle IS NULL OR author_handle NOT IN (SELECT handle FROM mutes))""",
+                (page,),
+            ):
+                rows[r["id"]] = r
+    nxt = offset + limit
+    return {
+        "items": [to_api(rows[i]) for i in page if i in rows],
+        "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None,
+    }
+
+
+# ---------------------------------------------------------------- status
+
+@app.get("/api/status")
+def status():
+    with db.pool.connection() as conn:
+        cs = conn.execute("SELECT * FROM collectors ORDER BY node DESC, name").fetchall()
+        w = conn.execute("SELECT * FROM worker WHERE id = 1").fetchone()
+        queue = conn.execute("SELECT count(*) AS n FROM items WHERE llm IS NULL AND kind <> 'short'").fetchone()["n"]
+    now = db.utcnow()
+    worker = None
+    if w:
+        alive = w["at"] and now - w["at"] < timedelta(minutes=5)
+        worker = {
+            "node": w["node"] or "WINDOWS GPU",
+            "state": w["state"] if alive else "down",
+            "note": w["note"] if alive else "NO HEARTBEAT",
+            "queue": queue,
+        }
+    nexts = [c["next_run"] for c in cs if c["node"] == "SRV" and c["next_run"]]
+    return {
+        "next_sweep": min(nexts).isoformat() if nexts else None,
+        "collectors": [
+            {"id": c["id"], "name": c["name"], "node": c["node"],
+             "last_run": c["last_run"].isoformat() if c["last_run"] else None,
+             "items_24h": c["items_24h"], "state": c["state"], "note": c["note"]}
+            for c in cs
+        ],
+        "worker": worker,
+    }
+
+
+# ---------------------------------------------------------------- feedback
+
+class Feedback(BaseModel):
+    item_id: str = Field(max_length=200)
+    action: Literal["up", "unup", "down", "undo", "more", "mute", "unmute", "open"]
+    author: str | None = Field(default=None, max_length=200)
+
+
+@app.post("/api/feedback")
+def feedback(fb: Feedback):
+    with db.pool.connection() as conn:
+        conn.execute("INSERT INTO feedback (item_id, action, author) VALUES (%s, %s, %s)",
+                     (fb.item_id, fb.action, fb.author))
+        if fb.action == "down":
+            conn.execute("""INSERT INTO dropped (item_id) SELECT id FROM items WHERE id = %s
+                            ON CONFLICT DO NOTHING""", (fb.item_id,))
+        elif fb.action == "undo":
+            conn.execute("DELETE FROM dropped WHERE item_id = %s", (fb.item_id,))
+        elif fb.action == "mute" and fb.author:
+            conn.execute("INSERT INTO mutes (handle) VALUES (%s) ON CONFLICT DO NOTHING", (fb.author,))
+        elif fb.action == "unmute" and fb.author:
+            conn.execute("DELETE FROM mutes WHERE handle = %s", (fb.author,))
+    return {"ok": True}
+
+
+class Seen(BaseModel):
+    item_ids: list[str] = Field(max_length=500)
+
+
+@app.post("/api/seen", status_code=204)
+def seen(body: Seen):
+    with db.pool.connection() as conn:
+        conn.execute("""INSERT INTO seen (item_id) SELECT id FROM items WHERE id = ANY(%s)
+                        ON CONFLICT DO NOTHING""", (body.item_ids,))
+    return Response(status_code=204)
+
+
+@app.get("/api/health")
+def health():
+    with db.pool.connection() as conn:
+        conn.execute("SELECT 1")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- Windows worker
+
+def worker_auth(authorization: str = Header(default="")) -> None:
+    token = os.environ.get("WORKER_TOKEN", "")
+    if not token:
+        raise HTTPException(503, "worker token not configured")
+    if not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(401, "bad token")
+
+
+class WCollector(BaseModel):
+    id: str = Field(max_length=40)
+    name: str = Field(max_length=40)
+    last_run: datetime | None = None
+    items_24h: int = 0
+    state: Literal["ok", "stale", "down"] = "ok"
+    note: str | None = Field(default=None, max_length=80)
+
+
+class Heartbeat(BaseModel):
+    state: Literal["running", "paused", "error"]
+    note: str | None = Field(default=None, max_length=80)
+    node: str = Field(default="WINDOWS GPU", max_length=40)
+    gpu: dict | None = None
+    collectors: list[WCollector] = []
+
+
+@app.post("/api/worker/heartbeat", dependencies=[Depends(worker_auth)])
+def heartbeat(hb: Heartbeat):
+    with db.pool.connection() as conn:
+        conn.execute(
+            """INSERT INTO worker (id, node, state, note, gpu, at) VALUES (1, %s, %s, %s, %s, now())
+               ON CONFLICT (id) DO UPDATE SET node = EXCLUDED.node, state = EXCLUDED.state,
+                 note = EXCLUDED.note, gpu = EXCLUDED.gpu, at = EXCLUDED.at""",
+            (hb.node, hb.state, hb.note, Jsonb(hb.gpu) if hb.gpu else None),
+        )
+        for c in hb.collectors:
+            conn.execute(
+                """INSERT INTO collectors (id, name, node, last_run, state, note, items_24h)
+                   VALUES (%s, %s, 'WIN', %s, %s, %s, %s)
+                   ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, node = 'WIN',
+                     last_run = EXCLUDED.last_run, state = EXCLUDED.state, note = EXCLUDED.note,
+                     items_24h = EXCLUDED.items_24h""",
+                (c.id, c.name.upper(), c.last_run, c.state, c.note, c.items_24h),
+            )
+    return {"ok": True}
+
+
+_MEDIA_EXT = {"jpg", "jpeg", "png", "webp", "gif", "mp4", "webm"}
+
+
+@app.post("/api/worker/media", dependencies=[Depends(worker_auth)])
+async def media(file: UploadFile = File(...), sha256: str = Form(...)):
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
+    if ext not in _MEDIA_EXT:
+        raise HTTPException(400, "unsupported file type")
+    data = await file.read(200 * 1024 * 1024 + 1)
+    if len(data) > 200 * 1024 * 1024:
+        raise HTTPException(413, "file too large")
+    digest = hashlib.sha256(data).hexdigest()
+    if not hmac.compare_digest(digest, sha256.lower()):
+        raise HTTPException(400, "sha256 mismatch")
+    rel = f"social/{digest[:2]}/{digest}.{ext}"
+    path = MEDIA_DIR / rel
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    return {"url": f"/media/Relay/{rel}"}
+
+
+class WAuthor(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    handle: str | None = Field(default=None, max_length=200)
+
+
+class WItem(BaseModel):
+    external_id: str = Field(max_length=500)
+    url: str | None = Field(default=None, max_length=2000)
+    author: WAuthor = WAuthor()
+    title: str | None = Field(default=None, max_length=1000)
+    text: str | None = Field(default=None, max_length=20000)
+    posted_at: datetime | None = None
+    media: list[dict] = Field(default=[], max_length=20)
+    metrics: dict = {}
+    found_via: Literal["follow", "feed"] = "follow"
+    kind: Literal["post", "short", "event"] = "post"
+    tabs: list[str] = []
+
+
+class Ingest(BaseModel):
+    source: Literal["x", "instagram", "linkedin", "reddit", "bluesky", "tiktok", "youtube"]
+    items: list[WItem] = Field(max_length=1000)
+
+
+@app.post("/api/worker/ingest", dependencies=[Depends(worker_auth)])
+def ingest(body: Ingest):
+    items = [{
+        "source": body.source,
+        "external_id": it.external_id,
+        "kind": it.kind,
+        "tabs": [t for t in it.tabs if t in TABS] + ["mixed"],
+        "title": it.title,
+        "body": it.text,
+        "url": it.url,
+        "author_name": it.author.name,
+        "author_handle": it.author.handle,
+        "posted_at": it.posted_at,
+        "media": [m for m in it.media if str(m.get("url", "")).startswith("/media/")],
+        "metrics": it.metrics,
+        "discovery": it.found_via == "feed",
+    } for it in body.items]
+    with db.pool.connection() as conn:
+        new = db.upsert_items(conn, f"win-{body.source}", items, update=True)
+    return {"accepted": new, "duplicates": len(items) - new}
+
+
+@app.get("/api/worker/batch", dependencies=[Depends(worker_auth)])
+def batch(limit: int = Query(64, ge=1, le=256)):
+    with db.pool.connection() as conn:
+        rows = conn.execute(
+            """UPDATE items SET lease_until = now() + interval '10 minutes'
+               WHERE id IN (SELECT id FROM items
+                            WHERE llm IS NULL AND kind <> 'short'
+                              AND (lease_until IS NULL OR lease_until < now())
+                            ORDER BY fetched_at DESC LIMIT %s FOR UPDATE SKIP LOCKED)
+               RETURNING id, source, title, body, author_name, author_handle, url""",
+            (limit,),
+        ).fetchall()
+    profile = PROFILE.read_text() if PROFILE.exists() else ""
+    return {
+        "batch_id": str(uuid.uuid4()),
+        "profile": profile,
+        "items": [{"id": r["id"], "source": r["source"], "title": r["title"], "text": r["body"],
+                   "author": {"name": r["author_name"], "handle": r["author_handle"]}, "url": r["url"]}
+                  for r in rows],
+    }
+
+
+class WResult(BaseModel):
+    id: str = Field(max_length=200)
+    embedding: list[float] | None = Field(default=None, max_length=4096)
+    quality: int | None = Field(default=None, ge=1, le=5)
+    slop: bool = False
+    tags: list[str] = Field(default=[], max_length=20)
+    tabs: list[str] = []
+    why: str | None = Field(default=None, max_length=200)
+    summary: str | None = Field(default=None, max_length=2000)
+    life_event: str | None = Field(default=None, max_length=40)
+
+
+class Results(BaseModel):
+    batch_id: str
+    model: dict = {}
+    results: list[WResult] = Field(max_length=256)
+
+
+@app.post("/api/worker/results", dependencies=[Depends(worker_auth)])
+def results(body: Results):
+    n = 0
+    with db.pool.connection() as conn:
+        for r in body.results:
+            llm = {"quality": r.quality, "slop": r.slop, "tags": r.tags, "why": r.why,
+                   "summary": r.summary, "life_event": r.life_event, "model": body.model}
+            emb = "[" + ",".join(f"{x:.6g}" for x in r.embedding) + "]" if r.embedding else None
+            tabs = [t for t in r.tabs if t in TABS] or None
+            cur = conn.execute(
+                """UPDATE items SET llm = %(llm)s, embedding = %(emb)s::vector, lease_until = NULL,
+                     kind = CASE WHEN %(event)s THEN 'event' ELSE kind END,
+                     tabs = CASE WHEN %(tabs)s::text[] IS NULL THEN tabs
+                                 ELSE ARRAY(SELECT DISTINCT unnest(tabs || %(tabs)s::text[])) END
+                   WHERE id = %(id)s""",
+                {"llm": Jsonb(llm), "emb": emb, "event": bool(r.life_event), "tabs": tabs, "id": r.id},
+            )
+            n += cur.rowcount
+    return {"ok": True, "updated": n}
