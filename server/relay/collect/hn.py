@@ -29,7 +29,7 @@ def run(conn, cfg: dict) -> int:
                 "title": s.get("title"),
                 "body": None,
                 "url": s.get("url") or discussion,
-                "author_name": "news.ycombinator.com",
+                "author_name": "Hacker News",
                 "author_handle": None,
                 "posted_at": datetime.fromtimestamp(s.get("time", 0), timezone.utc),
                 "metrics": {"score": s.get("score"), "comments": s.get("descendants")},

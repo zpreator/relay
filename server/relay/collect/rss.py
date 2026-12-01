@@ -52,13 +52,16 @@ def fetch_feed(client: httpx.Client, f: dict) -> list[dict]:
         if not ext or not title:
             continue
         img = _image(e)
+        body = clean(e.get("summary") or e.get("description")) or None
+        if body and body.lower().startswith(title.lower()):
+            body = body[len(title):].lstrip(" :-\u2013\u2014") or None  # feeds that repeat the title
         out.append({
             "source": "rss",
             "external_id": f"{f['name']}|{ext}",
             "kind": "post",
             "tabs": list(f.get("tabs", [])) + ["mixed"],
             "title": title,
-            "body": clean(e.get("summary") or e.get("description")) or None,
+            "body": body,
             "url": link,
             "author_name": f["name"],
             "posted_at": _when(e),
