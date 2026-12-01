@@ -12,6 +12,7 @@
   --accent: #3dff6e;
   --alert: #ffb12b;
   --red: #ff4b3a;
+  --hazard: repeating-linear-gradient(-45deg, #ffb12b 0 8px, #000 8px 16px);
   --on-accent: #021002;
   --glow: 0 0 6px rgba(61, 255, 110, .35);
   --img-filter: grayscale(1) contrast(1.15) brightness(.85) sepia(1) hue-rotate(68deg) saturate(2.6);
@@ -88,7 +89,7 @@ body::after {
 }
 .hud::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -6px; height: 6px;
-  background: repeating-linear-gradient(-45deg, var(--alert) 0 8px, #000 8px 16px);
+  background: var(--hazard);
   opacity: .8;
 }
 .hud-left, .hud-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -100,11 +101,16 @@ body::after {
 }
 .hud-sub { font: 18px/1 var(--font-display); letter-spacing: .08em; color: var(--fg-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none; }
 .hud-right { font: 18px/1 var(--font-display); letter-spacing: .06em; gap: 14px; }
-.uplink { display: inline-flex; align-items: center; gap: 7px; }
+.uplink { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .uplink .dot { width: 8px; height: 8px; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
 .uplink.warn .dot { background: var(--alert); box-shadow: 0 0 8px var(--alert); }
 .uplink.down .dot { background: var(--red); box-shadow: 0 0 8px var(--red); animation: blink .8s steps(1) infinite; }
 .clock { color: var(--fg-dim); }
+@media (max-width: 459px) {
+  .ul-lbl, .clock { display: none; }
+  .hud-right { gap: 12px; }
+  .boot { font-size: 18px; }
+}
 .cfg { color: var(--fg-dim); border: 1px solid var(--line); padding: 4px 6px 3px; }
 .tracker { width: 32px; height: 32px; color: var(--fg); display: grid; place-items: center; }
 .tracker svg, .radar { width: 100%; height: 100%; overflow: visible; }
@@ -240,7 +246,7 @@ details.full .text { margin-top: 6px; }
 
 /* daily brief */
 .card.brief { padding-top: 0; }
-.card.brief .hz { height: 8px; margin: 0 -14px 12px; background: repeating-linear-gradient(-45deg, var(--alert) 0 8px, #000 8px 16px); }
+.card.brief .hz { height: 8px; margin: 0 -14px 12px; background: var(--hazard); }
 .brief-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .brief h2 { font: 36px/1 var(--font-display); font-weight: 400; letter-spacing: .1em; color: var(--fg-hi); margin: 0; }
 .brief-head span { font: 17px/1 var(--font-display); color: var(--fg-dim); letter-spacing: .06em; }

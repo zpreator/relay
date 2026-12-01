@@ -328,7 +328,7 @@ function renderStatus() {
   }
   const cs = st.collectors || [];
   const ok = cs.filter((c) => c.state === 'ok').length;
-  $('#uplinkText').textContent = `UPLINK ${ok}/${cs.length}`;
+  $('#uplinkText').innerHTML = `<span class="ul-lbl">UPLINK </span>${ok}/${cs.length}`;
   if (cs.some((c) => c.state === 'down')) btn.classList.add('down');
   else if (ok < cs.length) btn.classList.add('warn');
 
@@ -395,7 +395,7 @@ async function boot(force = false) {
   try { sessionStorage.setItem('relay.booted', '1'); } catch { /* ignore */ }
 
   const st = statusData;
-  const dots = (name) => `${name} `.padEnd(22, '.');
+  const dots = (name) => `${name} `.padEnd(17, '.');
   const lines = [
     ['RELAY // PERSONAL SIGNAL TERMINAL', 'hi'],
     ['NODE CHUNKRAT · INTERFACE REV 0.1', 'd'],
@@ -403,7 +403,7 @@ async function boot(force = false) {
     [`${dots('DISPLAY')} OK`, 'ok'],
     [`${dots('CHUNKRAT UPLINK')} ${st ? 'OK' : 'NO CARRIER'}`, st ? 'ok' : 'bad'],
     ...(st?.collectors || []).map((c) => [
-      `${dots(c.name)} ${c.state === 'ok' ? 'OK' : String(c.state).toUpperCase()}  ${String(c.items_24h).padStart(4)} NEW`,
+      `${dots(c.name)} ${(c.state === 'ok' ? 'OK' : String(c.state).toUpperCase()).padEnd(5)} ${String(c.items_24h).padStart(4)} NEW`,
       c.state === 'ok' ? 'ok' : c.state === 'stale' ? 'warn' : 'bad',
     ]),
     ...(st?.worker ? [[`${dots('RANKING WORKER')} ${String(st.worker.state).toUpperCase()}`, st.worker.state === 'running' ? 'ok' : 'warn']] : []),
