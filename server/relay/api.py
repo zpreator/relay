@@ -96,6 +96,9 @@ def to_api(r: dict) -> dict:
         "discovery": r["discovery"],
         "llm": {k: llm[k] for k in ("quality", "summary", "why", "tags") if llm.get(k) is not None},
     }
+    if kind == "score":
+        out["score"] = (r["metrics"] or {}).get("board") or {}
+        out["metrics"] = {}
     if kind == "event":
         out["event"] = {"label": llm.get("life_event") or "LIFE EVENT"}
     return out

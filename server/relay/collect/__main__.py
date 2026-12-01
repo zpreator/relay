@@ -8,7 +8,7 @@ from datetime import timedelta
 import yaml
 
 from .. import db
-from . import cachecow, hn, rss
+from . import cachecow, espn, hn, rss
 
 log = logging.getLogger("relay.collect")
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sources.yml"
@@ -18,6 +18,7 @@ JOBS = {
     "cachecow": ("CACHECOW", 600, cachecow.run),
     "rss": ("RSS / NEWS", 900, rss.run),
     "hn": ("HACKER NEWS", 1200, hn.run),
+    "espn": ("SPORTS / ESPN", 300, espn.run),
 }
 
 

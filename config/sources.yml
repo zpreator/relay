@@ -5,8 +5,8 @@ rss:
   - {name: BBC World, url: "https://feeds.bbci.co.uk/news/world/rss.xml", tabs: [news]}
   - {name: NPR News, url: "https://feeds.npr.org/1001/rss.xml", tabs: [news]}
   - {name: PBS NewsHour, url: "https://www.pbs.org/newshour/feeds/rss/headlines", tabs: [news]}
-  # Sports (add team-specific feeds here)
-  - {name: ESPN, url: "https://www.espn.com/espn/rss/news", tabs: [sports]}
+  # General sports headlines, ranked well below your teams (see sports: below)
+  - {name: ESPN, url: "https://www.espn.com/espn/rss/news", tabs: [sports], cap: 15, weight: 0.4, discovery: true}
   # Tech / ML
   - {name: Simon Willison, url: "https://simonwillison.net/atom/everything/", tabs: [tech], cap: 15}
   - {name: Hugging Face Blog, url: "https://huggingface.co/blog/feed.xml", tabs: [tech], cap: 10}
@@ -20,3 +20,24 @@ hn:
 
 # Reddit: anonymous access is blocked from this IP (403/429). Needs a Reddit "script" app
 # (client id + secret in .env) or the Windows worker's browser. Not collected yet.
+
+# Sports: ESPN team news, live/final/upcoming game cards, F1 results. Times shown in `timezone`.
+# Weights follow the owner's order of significance (Mammoth > Avalanche > F1 > Jazz > Nuggets > Broncos).
+sports:
+  timezone: America/Denver
+  leagues:
+    - league: hockey/nhl
+      label: NHL
+      teams:
+        - {id: "129764", name: Utah Mammoth, weight: 1.6}
+        - {id: "17", name: Colorado Avalanche, weight: 1.35}
+    - {league: racing/f1, label: F1, weight: 1.25}
+    - league: basketball/nba
+      label: NBA
+      teams:
+        - {id: "26", name: Utah Jazz, weight: 1.1}
+        - {id: "7", name: Denver Nuggets, weight: 1.0}
+    - league: football/nfl
+      label: NFL
+      teams:
+        - {id: "7", name: Denver Broncos, weight: 0.9}
