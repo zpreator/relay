@@ -1,0 +1,14 @@
+# Secrets and machine-local files: never committed
+secrets/
+config.toml
+config.local.toml
+cookies*.txt
+*.cookies.txt
+logs/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/

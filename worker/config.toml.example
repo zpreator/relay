@@ -1,0 +1,20 @@
+# relay-worker config. Copy to C:\relay\config.toml and edit there (outside the repo).
+# No secrets in this file: the worker token lives in C:\relay\secrets\worker-token.txt.
+
+[paths]
+# profile\, secrets\, state\ and logs\ live under this folder.
+root = 'C:\relay'
+
+[server]
+# LAN address of the backend on LXC 115. The port is fixed by the server session;
+# until then doctor reports "server not built yet".
+url = "http://192.168.0.247:<port>"
+timeout_s = 10
+
+[llm]
+# The LLM layer (Ollama embeddings + grading) is on hold. Leave false.
+enabled = false
+
+[guard]
+# Process names (e.g. "eldenring.exe") that count as a game running. Filled in at build step 4.
+games = []
