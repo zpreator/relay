@@ -48,6 +48,19 @@ def open_profile(cfg: Config, *, headless: bool) -> Iterator["BrowserContext"]: 
         )
     cfg.profile_dir.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
+        extra: dict = {}
+        if headless:
+            # Full Chromium's own headless mode, presenting the same user agent as the visible browser the
+            # owner signed in with, so the sites see one consistent device rather than "HeadlessChrome".
+            probe = p.chromium.launch(headless=True, channel="chromium")
+            major = probe.version.split(".")[0]
+            probe.close()
+            extra = {
+                "channel": "chromium",
+                "user_agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36",
+                "viewport": {"width": 1280, "height": 900},
+            }
         try:
             context = p.chromium.launch_persistent_context(
                 user_data_dir=str(cfg.profile_dir),
@@ -55,6 +68,7 @@ def open_profile(cfg: Config, *, headless: bool) -> Iterator["BrowserContext"]: 
                 args=_LAUNCH_ARGS,
                 ignore_default_args=_IGNORE_DEFAULT_ARGS,
                 no_viewport=not headless,
+                **extra,
             )
         except Error as e:
             if "ProcessSingleton" in str(e) or "already in use" in str(e).lower():
@@ -78,7 +92,8 @@ def login(cfg: Config) -> int:
                 page = first if i == 0 else context.new_page()
                 page.goto(str(site["login_url"]))
             print("Sign in to Instagram, X and LinkedIn in the browser window (one tab each),")
-            print("finish any 2FA, then close the browser window.")
+            print("finish any 2FA, dismiss any pop-ups (e.g. Instagram's notifications prompt: Not Now),")
+            print("then close the browser window.")
             context.wait_for_event("close", timeout=0)
     except ProfileBusy as e:
         print(f"Can't open the profile: {e}. Close it and try again.")
