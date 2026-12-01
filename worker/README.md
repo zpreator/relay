@@ -24,8 +24,23 @@ C:\relay\venv\Scripts\python.exe -m relay_worker doctor
 | Command | What it does | Status |
 | --- | --- | --- |
 | `doctor` | Checks Python, packages, Chromium, config, GPU, folders, token file and server. Changes nothing, prints no secrets. | built |
-| `login` | Opens the worker's own Chromium profile to sign in to the social sites. | step 5 |
-| `once <job>` | Runs one job once (`guard`, `export-cookies`, `instagram --dry-run`, ...). | steps 4–6 |
+| `login` | Opens the worker's own Chromium profile (visible) on the Instagram, X and LinkedIn sign-in pages; waits until you close it. Run as `relay`. | built |
+| `once export-cookies` | Writes the profile's cookies for those sites to `C:\relay\secrets\cookies.txt` (Netscape format, for gallery-dl) and prints a count and signed-in yes/no per site, never values. Run as `relay`. | built |
+| `once <other job>` | `guard`, `instagram --dry-run`, ... | steps 4, 6 |
 | `run` | The long-running worker loop started by Task Scheduler. | step 7 |
 
 Config is read from `--config`, then `$RELAY_CONFIG`, then `C:\relay\config.toml`.
+After `pip install -e C:\relay\app\worker`, `relay-worker <command>` works from any folder.
+
+## Signing in (as the relay user)
+
+Chromium encrypts saved cookies with the Windows user's own key, so the profile in `C:\relay\profile`
+must only ever be opened as `relay`; `login` and `export-cookies` refuse to run as anyone else.
+From your own account:
+
+```powershell
+runas /user:relay "cmd /k C:\relay\venv\Scripts\relay-worker.exe login && C:\relay\venv\Scripts\relay-worker.exe once export-cookies"
+```
+
+Enter the relay password, sign in to the three sites in the window that opens, close it, and the
+second window shows the cookie counts. Redo this whenever a collector reports `LOGIN NEEDED`.
