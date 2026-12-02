@@ -124,7 +124,8 @@ function score(item) {
   const rows = [s.away, s.home].filter(Boolean);
   const top = Math.max(...rows.map((r) => r.score ?? -1));
   const live = s.status === 'live';
-  return card(item, 'score',
+  const cls = `score${live ? ' is-live' : ''}${s.status === 'scheduled' ? ' is-soon' : ''}`;
+  return card(item, cls,
     meta({ ...item, author: {} }, `<span>${esc(s.league || '')}</span>${live ? '<span class="live">LIVE</span>' : `<span>${esc(s.status === 'scheduled' ? 'UPCOMING' : String(s.status || '').toUpperCase())}</span>`}`, { showTime: false }) +
     `<table class="board">${rows.map((r) =>
       `<tr class="${r.score === top ? 'lead' : ''}"><td>${esc(r.name)}${r.record ? `<span class="rec">${esc(r.record)}</span>` : ''}</td><td class="pts">${esc(r.score ?? '–')}</td></tr>`).join('')}</table>` +

@@ -41,7 +41,9 @@ FROM items i
 WHERE %(tab)s = ANY(tabs)
   AND posted_at > %(since)s AND posted_at <= %(as_of)s + interval '1 hour'
   AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
-  AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.item_id = i.id AND s.seen_at < %(as_of)s - interval '30 minutes')
+  AND (NOT EXISTS (SELECT 1 FROM seen s WHERE s.item_id = i.id AND s.seen_at < %(as_of)s - interval '30 minutes')
+       -- a game that is still upcoming or live keeps changing, so seeing it once doesn't hide it
+       OR (kind = 'score' AND COALESCE(metrics->'board'->>'status', '') <> 'final'))
   AND (author_handle IS NULL OR author_handle NOT IN (SELECT handle FROM mutes))
   AND COALESCE((llm->>'slop')::boolean, false) = false
 ORDER BY posted_at DESC
@@ -130,6 +132,15 @@ def feed(
         "items": [to_api(rows[i]) for i in page if i in rows],
         "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None,
     }
+
+
+@app.get("/api/items")
+def items(ids: str = Query(..., max_length=5000)):
+    """Fresh copies of specific items (used to update live score cards in place)."""
+    wanted = [i for i in ids.split(",") if i][:50]
+    with db.pool.connection() as conn:
+        rows = conn.execute("SELECT * FROM items WHERE id = ANY(%s)", (wanted,)).fetchall()
+    return {"items": [to_api(r) for r in rows]}
 
 
 # ---------------------------------------------------------------- status

@@ -3,6 +3,7 @@
 Config: `sports:` in config/sources.yml. Team weights carry the owner's order of significance.
 """
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -142,7 +143,6 @@ def run(conn, cfg: dict) -> int | tuple:
                 if teams:
                     for t in teams:
                         items += _news(client, league, t, float(t.get("weight", 1)), label)
-                    items += _games(client, league, label, {str(t["id"]): float(t.get("weight", 1)) for t in teams}, tz)
                 else:
                     items += _news(client, league, None, float(lg.get("weight", 1)), label)
                 if league == "racing/f1":
@@ -159,4 +159,41 @@ def run(conn, cfg: dict) -> int | tuple:
     if failed:
         log.warning("leagues failing: %s", "; ".join(failed))
         return new, "stale", f"{len(failed)} LEAGUE(S) FAILING"
+    return new
+
+
+# Scoreboards: every minute while one of your games is live or about to start, else every 10 minutes.
+_last_quiet_run = 0.0
+_HOT = """SELECT 1 FROM items WHERE kind = 'score' AND (
+            metrics->'board'->>'status' = 'live'
+            OR (metrics->'board'->>'status' = 'scheduled'
+                AND (metrics->'board'->>'start')::timestamptz < now() + interval '20 minutes'))
+          LIMIT 1"""
+
+
+def run_scores(conn, cfg: dict) -> int | tuple:
+    global _last_quiet_run
+    hot = conn.execute(_HOT).fetchone() is not None
+    if not hot and time.time() - _last_quiet_run < 600:
+        return 0
+    _last_quiet_run = time.time()
+    sp = cfg.get("sports") or {}
+    tz = ZoneInfo(sp.get("timezone", "America/Denver"))
+    items, failed = [], []
+    with httpx.Client(headers={"User-Agent": UA}, timeout=20, follow_redirects=True) as client:
+        for lg in sp.get("leagues") or []:
+            teams = lg.get("teams") or []
+            if not teams:
+                continue
+            try:
+                items += _games(client, lg["league"], lg["label"],
+                                {str(t["id"]): float(t.get("weight", 1)) for t in teams}, tz)
+            except Exception as e:  # noqa: BLE001
+                failed.append(f"{lg['label']}: {type(e).__name__}")
+    new = db.upsert_items(conn, "scores", items, update=True)
+    if failed and not items:
+        raise RuntimeError("all scoreboards failed: " + "; ".join(failed))
+    if failed:
+        log.warning("scoreboards failing: %s", "; ".join(failed))
+        return new, "stale", f"{len(failed)} SCOREBOARD(S) FAILING"
     return new

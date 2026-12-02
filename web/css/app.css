@@ -247,6 +247,12 @@ details.full .text { margin-top: 6px; }
 .card.cluster.is-breaking { border-color: var(--red); }
 .card.cluster.is-breaking::before, .card.cluster.is-breaking::after { border-color: var(--red); }
 
+/* live games */
+.card.score.is-live { border-color: var(--red); }
+.card.score.is-live::before, .card.score.is-live::after { border-color: var(--red); }
+.card.flash { animation: flash 1.1s 3; }
+@keyframes flash { 50% { box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 45%, transparent); border-color: var(--accent); } }
+
 /* daily brief */
 .card.brief { padding-top: 0; }
 .card.brief .hz { height: 8px; margin: 0 -14px 12px; background: var(--hazard); }
@@ -393,5 +399,5 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
 .toast button { color: var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
-  body::before, .cursor, .radar .sweep, .radar .blip, .breaking, .live::before, .nosignal::after, .short-frame .rec::first-letter, .uplink.down .dot { animation: none; }
+  .card.flash, body::before, .cursor, .radar .sweep, .radar .blip, .breaking, .live::before, .nosignal::after, .short-frame .rec::first-letter, .uplink.down .dot { animation: none; }
 }

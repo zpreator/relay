@@ -286,6 +286,31 @@ feedEl.addEventListener('click', (e) => {
   if (act && card) handleAction(act.dataset.act, card, act);
 });
 
+/* ---------------- live score cards ---------------- */
+// While a live (or about-to-start) game is on screen, refresh it in place every 30 s.
+async function refreshLive() {
+  if (document.visibilityState !== 'visible' || !state || feedEl.hidden) return;
+  const cards = [...feedEl.querySelectorAll('.card.is-live, .card.is-soon')];
+  if (!cards.length) return;
+  let r;
+  try { r = await api.items(cards.map((c) => c.dataset.id)); } catch { return; }
+  for (const it of r.items) {
+    const old = feedEl.querySelector(`.card[data-id="${CSS.escape(it.id)}"]`);
+    if (!old) continue;
+    const before = old.querySelector('.board')?.textContent;
+    old.insertAdjacentHTML('afterend', renderItem(it));
+    const fresh = old.nextElementSibling;
+    old.remove();
+    fresh.dataset.obs = '1';
+    seenObs.observe(fresh);
+    if (before !== fresh.querySelector('.board')?.textContent) fresh.classList.add('flash');
+    const i = state.items.findIndex((x) => x.id === it.id);
+    if (i >= 0) state.items[i] = it;
+  }
+}
+setInterval(refreshLive, 30000);
+document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && refreshLive());
+
 /* ---------------- refresh ---------------- */
 async function refresh() {
   const btn = $('#refreshBtn');

@@ -25,6 +25,10 @@ export const api = {
     if (cursor) q.set('cursor', cursor);
     return call(`/api/feed?${q}`);
   },
+  items(ids) {
+    if (MOCK) return mock.items(ids);
+    return call(`/api/items?ids=${encodeURIComponent(ids.join(','))}`);
+  },
   status() {
     return MOCK ? mock.status() : call('/api/status');
   },

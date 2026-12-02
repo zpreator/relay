@@ -246,6 +246,11 @@ export async function feed(tab, cursor, limit = 8) {
   return { items, next_cursor: next };
 }
 
+export async function items(ids) {
+  await delay(80);
+  return { items: ITEMS.filter((i) => ids.includes(i.id)) };
+}
+
 export async function status() {
   await delay(120);
   return {

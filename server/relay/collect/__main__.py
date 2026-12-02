@@ -18,7 +18,8 @@ JOBS = {
     "cachecow": ("CACHECOW", 600, cachecow.run),
     "rss": ("RSS / NEWS", 900, rss.run),
     "hn": ("HACKER NEWS", 1200, hn.run),
-    "espn": ("SPORTS / ESPN", 300, espn.run),
+    "espn": ("SPORTS NEWS", 300, espn.run),
+    "scores": ("LIVE SCORES", 60, espn.run_scores),
 }
 
 
