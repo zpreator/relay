@@ -445,5 +445,10 @@ async function boot(force = false) {
 })();
 
 if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('nosw')) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      // Check for a new version whenever the app comes back to the foreground (installed PWAs rarely reload).
+      document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && reg.update().catch(() => {}));
+    })
+    .catch(() => {});
 }
