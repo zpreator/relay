@@ -1,5 +1,5 @@
 import { api, MOCK } from './api.js';
-import { renderItem, renderStrip, srcLabel } from './render.js';
+import { renderItem, renderStrip, srcLabel, renderDetail, renderComments } from './render.js';
 import { Shorts } from './shorts.js';
 import { esc, ago, hhmm, store, radarSvg } from './util.js';
 
@@ -123,21 +123,31 @@ $('#tabs').addEventListener('click', (e) => {
   if (b) go(b.dataset.tab);
 });
 
-const currentTab = () => {
-  const h = location.hash.slice(1);
-  return TABS.some((t) => t.id === h) ? h : 'mixed';
+// Hash routes: #<tab> or #<tab>/item/<id> (detail view over that tab).
+const parseHash = () => {
+  const [t, kind, id] = location.hash.slice(1).split('/');
+  return { tab: TABS.some((x) => x.id === t) ? t : 'mixed', item: kind === 'item' && id ? decodeURIComponent(id) : null };
 };
+const currentTab = () => parseHash().tab;
+let shownTab = null;
+function route() {
+  const { tab, item } = parseHash();
+  if (tab !== shownTab) show(tab);
+  if (item) openDetail(item);
+  else closeDetail();
+}
 function go(tab) {
-  if (currentTab() === tab) {
+  if (currentTab() === tab && !parseHash().item) {
     if (tab === 'shorts') shortsEl.scrollTo({ top: 0, behavior: 'smooth' });
     else window.scrollTo({ top: 0, behavior: 'smooth' });
   } else {
     location.hash = tab;
   }
 }
-window.addEventListener('hashchange', () => show(currentTab()));
+window.addEventListener('hashchange', route);
 
 function show(tab) {
+  shownTab = tab;
   const meta = TABS.find((t) => t.id === tab);
   document.querySelectorAll('#tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
   document.body.dataset.tab = tab;
@@ -281,6 +291,89 @@ feedEl.addEventListener('click', (e) => {
   if (exp) { exp.previousElementSibling?.classList.remove('clamp'); exp.remove(); return; }
   const img = e.target.closest('.img');
   if (img) { img.classList.toggle('true'); return; }
+  if (detailClick(e)) return;
+  const act = e.target.closest('[data-act]');
+  const card = act?.closest('[data-id]');
+  if (act && card) handleAction(act.dataset.act, card, act);
+});
+
+/* ---------------- detail view ---------------- */
+const detailEl = $('#detail');
+let detailFor = null;
+let pushedDetail = false;
+
+function openItem(id) {
+  pushedDetail = true;
+  location.hash = `${currentTab()}/item/${encodeURIComponent(id)}`;
+}
+
+/** Shared by the feed and the detail view: title, text, VIEW and context links open details. */
+function detailClick(e) {
+  const ctx = e.target.closest('[data-detail-id]');
+  if (ctx) { e.preventDefault(); openItem(ctx.dataset.detailId); return true; }
+  const trigger = e.target.closest('[data-detail]')
+    || (!e.target.closest('a, button, details, video') && e.target.closest('.card .text:not(.clamp-open), .card .summary'));
+  if (!trigger) return false;
+  const id = trigger.closest('[data-id]')?.dataset.id;
+  if (!id || trigger.closest('.detail')) return false;
+  e.preventDefault();
+  openItem(id);
+  return true;
+}
+
+function closeDetailView() {
+  if (pushedDetail && history.length > 1) history.back();
+  else location.hash = currentTab();
+}
+
+async function openDetail(id) {
+  if (detailFor === id) return;
+  detailFor = id;
+  document.body.classList.add('detail-open');
+  if (currentTab() === 'shorts') shorts.deactivate();
+  detailEl.hidden = false;
+  detailEl.innerHTML = `<div class="detail-bar"><button class="btn" data-close-detail>‹ BACK</button><span>SIGNAL DETAIL</span></div>
+    <div class="detail-body"><div class="scanning">DECRYPTING SIGNAL</div></div>`;
+  detailEl.scrollTop = 0;
+  const body = detailEl.querySelector('.detail-body');
+  let item;
+  try {
+    item = await api.item(id);
+  } catch {
+    if (detailFor === id) body.innerHTML = '<div class="err">SIGNAL LOST</div>';
+    return;
+  }
+  if (detailFor !== id) return;
+  body.innerHTML = renderDetail(item);
+  const box = body.querySelector('#comments');
+  if (!item.comments_available) {
+    if (item.source === 'x' && item.url) box.innerHTML = renderComments({ comments: [], url: item.url, note: 'Replies on X aren\'t collected yet.' });
+    return;
+  }
+  box.innerHTML = '<div class="scanning">LOADING COMMENTS</div>';
+  try {
+    const d = await api.comments(id);
+    if (detailFor === id) box.innerHTML = renderComments(d);
+  } catch {
+    if (detailFor === id) box.innerHTML = '<div class="err">COMMENTS UNAVAILABLE</div>';
+  }
+}
+
+function closeDetail() {
+  if (!detailFor) return;
+  detailFor = null;
+  pushedDetail = false;
+  detailEl.hidden = true;
+  detailEl.innerHTML = '';
+  document.body.classList.remove('detail-open');
+  if (currentTab() === 'shorts') shorts.activate();
+}
+
+detailEl.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close-detail]')) { closeDetailView(); return; }
+  const img = e.target.closest('.img');
+  if (img) { img.classList.toggle('true'); return; }
+  if (detailClick(e)) return;
   const act = e.target.closest('[data-act]');
   const card = act?.closest('[data-id]');
   if (act && card) handleAction(act.dataset.act, card, act);
@@ -397,6 +490,7 @@ setInterval(tickClock, 15000);
 /* ---------------- keyboard ---------------- */
 document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (detailFor) { if (e.key === 'Escape') closeDetailView(); return; }
   const k = e.key.toLowerCase();
   if (/^[1-6]$/.test(k)) { go(TABS[+k - 1].id); return; }
   if (k === 'r') { refresh(); return; }
@@ -466,7 +560,7 @@ async function boot(force = false) {
 (async () => {
   await loadStatus();
   boot();
-  show(currentTab());
+  route();
 })();
 
 if ('serviceWorker' in navigator && !new URLSearchParams(location.search).has('nosw')) {

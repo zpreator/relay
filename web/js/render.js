@@ -57,16 +57,35 @@ function actions(item, { mute = true } = {}) {
     <button data-act="down" title="Drop this signal">▼ DROP</button>
     <button data-act="more" title="Find more like this">≈ MORE</button>
     ${mute && handle ? '<button data-act="mute" title="Mute this author">⌀ MUTE</button>' : ''}
+    <button data-detail title="Details, article and comments">▤ VIEW</button>
     ${item.url ? `<a data-act="open" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">↗ OPEN</a>` : ''}
   </div>`;
+}
+
+/** Reply/quote context: the post this one answers or embeds. Opens in Relay when we have it. */
+function context(item, kind) {
+  return (item.context || []).filter((c) => c.kind === kind).map((c) => {
+    const lbl = kind === 'quote' ? 'QUOTING' : 'REPLYING TO';
+    const h = c.author?.handle ? `@${String(c.author.handle).replace(/^@/, '')}` : (c.author?.name || '');
+    const attrs = c.item_id
+      ? `href="#" data-detail-id="${esc(c.item_id)}"`
+      : c.url ? `href="${esc(safeUrl(c.url))}" target="_blank" rel="noopener noreferrer"` : '';
+    const img = (c.media || []).find((m) => m.type === 'image' && safeSrc(m.url));
+    return `<a class="ctx ctx-${kind}" ${attrs}>
+      <span class="ctx-lbl">↳ ${lbl} ${esc(h)}${c.item_id ? '' : ' ↗'}</span>
+      ${c.text ? `<span class="ctx-text">${esc(c.text)}</span>` : '<span class="ctx-text dim">Original post not captured. Open it on the site.</span>'}
+      ${img ? `<img src="${esc(safeSrc(img.url))}" alt="" loading="lazy">` : ''}
+    </a>`;
+  }).join('');
 }
 
 function body(item) {
   let h = '';
   if (item.title) {
-    h += `<h3 class="title">${item.url ? `<a href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer" data-act="open">${esc(item.title)}</a>` : esc(item.title)}</h3>`;
+    h += `<h3 class="title"><a href="#" data-detail>${esc(item.title)}</a></h3>`;
     if (item.url && item.source !== 'reddit') h += `<div class="domain">${esc(host(item.url))}</div>`;
   }
+  h += context(item, 'reply_to');
   const text = item.text || '';
   const sum = item.llm?.summary;
   if (sum && text.length > 420) {
@@ -76,7 +95,10 @@ function body(item) {
     h += `<div class="text clamp">${paras(text)}</div>`;
   } else if (sum) {
     h += `<p class="summary">${esc(sum)}</p>`;
+  } else if (item.excerpt) {
+    h += `<p class="summary excerpt"><span class="lbl">EXCERPT</span>${esc(item.excerpt)}</p>`;
   }
+  h += context(item, 'quote');
   return h;
 }
 
@@ -179,4 +201,50 @@ export function renderShort(item) {
       ${item.url ? `<a data-act="open" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer" aria-label="Open original">↗<small>OPEN</small></a>` : ''}
     </div>
   </article>`;
+}
+
+/* ---------------- detail view ---------------- */
+
+/** Article text from the extractor: one paragraph per line. */
+function readerParas(text) {
+  return String(text || '').split(/\n+/).map((p) => p.trim()).filter(Boolean)
+    .map((p) => `<p>${esc(p)}</p>`).join('');
+}
+
+function linkify(escaped) {
+  return escaped.replace(/https?:\/\/[^\s<"]+/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`);
+}
+
+export function renderDetail(item) {
+  const sum = item.llm?.summary
+    ? `<p class="summary"><span class="lbl">AI SUMMARY</span>${esc(item.llm.summary)}</p>`
+    : (!item.text && item.excerpt ? `<p class="summary excerpt"><span class="lbl">EXCERPT</span>${esc(item.excerpt)}</p>` : '');
+  const words = item.article ? item.article.split(/\s+/).length : 0;
+  const reader = item.article
+    ? `<section class="reader"><h4>// ARTICLE · ${esc(host(item.url))} · ${Math.max(1, Math.round(words / 230))} MIN READ</h4>${readerParas(item.article)}</section>`
+    : '';
+  let core;
+  if (item.kind === 'score' || item.kind === 'event' || item.kind === 'cluster' || item.kind === 'brief') {
+    core = renderItem(item);
+  } else {
+    core = card(item, 'post detail-card',
+      meta(item) +
+      (item.title ? `<h3 class="title">${esc(item.title)}</h3>${item.url ? `<div class="domain">${esc(host(item.url))}</div>` : ''}` : '') +
+      context(item, 'reply_to') + sum +
+      (item.text ? `<div class="text">${paras(item.text)}</div>` : '') +
+      context(item, 'quote') +
+      media(item, { trueColor: true }) + metrics(item) + why(item) +
+      actions(item).replace('<button data-detail title="Details, article and comments">▤ VIEW</button>', ''));
+  }
+  return core + reader + '<section class="comments" id="comments"></section>';
+}
+
+export function renderComments(d) {
+  const link = d.url ? `<a class="btn" href="${esc(safeUrl(d.url))}" target="_blank" rel="noopener noreferrer">OPEN THREAD ON SITE ↗</a>` : '';
+  if (!d.comments?.length) return `<h4>// COMMENTS</h4><p class="dim small">${esc(d.note || 'No comments yet.')}</p>${link}`;
+  return `<h4>// COMMENTS · ${esc(d.total)}</h4>` + d.comments.map((c) =>
+    `<div class="cmt" style="--d:${Math.min(6, Number(c.depth) || 0)}">
+      <div class="cmt-meta"><b>${esc(c.author)}</b> · ${esc(ago(c.posted_at))}</div>
+      <div class="cmt-text">${linkify(paras(c.text))}</div>
+    </div>`).join('') + link;
 }

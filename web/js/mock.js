@@ -251,6 +251,32 @@ export async function items(ids) {
   return { items: ITEMS.filter((i) => ids.includes(i.id)) };
 }
 
+export async function item(id) {
+  await delay(120);
+  const it = ITEMS.find((i) => i.id === id);
+  if (!it) throw new Error('not found');
+  return {
+    ...it,
+    comments_available: it.source === 'hn',
+    article: it.source === 'hn' || it.source === 'rss'
+      ? 'This is simulated article text, standing in for the readable version of the linked page.\nIn live mode the server fetches the article, strips navigation and ads, and keeps the text so it reads here.\nLong articles show their reading time in the header above.'
+      : null,
+  };
+}
+
+export async function comments() {
+  await delay(150);
+  return {
+    total: 3,
+    url: 'https://news.ycombinator.com/',
+    comments: [
+      { id: 'c1', author: 'kernel_panic', depth: 0, posted_at: ago(300), text: 'The data pipeline section is the real gem here. Most of the gains came from deduplication.' },
+      { id: 'c2', author: 'quant_goblin', depth: 1, posted_at: ago(250), text: 'Agreed. I saw the same thing training on a 24GB card: cleaner data beat a bigger model.' },
+      { id: 'c3', author: 'lurker42', depth: 0, posted_at: ago(200), text: 'Write-up with numbers: https://example.com/numbers' },
+    ],
+  };
+}
+
 export async function status() {
   await delay(120);
   return {

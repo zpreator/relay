@@ -3,15 +3,18 @@ Windows worker section of the handoff doc (/api/worker/*)."""
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import pathlib
+import re
 import threading
 import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Literal
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from psycopg.types.json import Jsonb
@@ -97,6 +100,9 @@ def to_api(r: dict) -> dict:
         "metrics": r["metrics"],
         "discovery": r["discovery"],
         "llm": {k: llm[k] for k in ("quality", "summary", "why", "tags") if llm.get(k) is not None},
+        "excerpt": r.get("excerpt"),
+        "context": r.get("context") or [],
+        "has_article": bool(r.get("article")),
     }
     if kind == "score":
         out["score"] = (r["metrics"] or {}).get("board") or {}
@@ -128,10 +134,84 @@ def feed(
             ):
                 rows[r["id"]] = r
     nxt = offset + limit
+    link_context(list(rows.values()))
     return {
         "items": [to_api(rows[i]) for i in page if i in rows],
         "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None,
     }
+
+
+def link_context(rows: list[dict]) -> None:
+    """Give reply/quote context an in-app item id when Relay also holds that post."""
+    keys = {(r["source"], c.get("external_id")) for r in rows for c in (r.get("context") or []) if c.get("external_id")}
+    if not keys:
+        return
+    with db.pool.connection() as conn:
+        found = {(f["source"], f["external_id"]): f["id"] for f in conn.execute(
+            "SELECT id, source, external_id FROM items WHERE (source, external_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))",
+            ([k[0] for k in keys], [k[1] for k in keys]))}
+    for r in rows:
+        for c in r.get("context") or []:
+            c["item_id"] = found.get((r["source"], c.get("external_id")))
+
+
+@app.get("/api/items/{item_id}")
+def item_detail(item_id: str):
+    with db.pool.connection() as conn:
+        r = conn.execute("SELECT * FROM items WHERE id = %s", (item_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "not found")
+    link_context([r])
+    out = to_api(r)
+    out["article"] = r["article"]
+    out["comments_available"] = r["source"] == "hn"
+    return out
+
+
+_comment_cache: dict[str, tuple[float, dict]] = {}
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _hn_text(h: str | None) -> str:
+    h = re.sub(r"<p>", "\n\n", h or "", flags=re.I)
+    h = re.sub(r'<a [^>]*href="([^"]+)"[^>]*>[^<]*</a>', lambda m: html.unescape(m.group(1)), h)
+    return html.unescape(_TAG.sub("", h)).strip()
+
+
+@app.get("/api/items/{item_id}/comments")
+def item_comments(item_id: str):
+    """Comment threads: Hacker News via its public Algolia API (cached 5 min)."""
+    with db.pool.connection() as conn:
+        r = conn.execute("SELECT source, external_id, url FROM items WHERE id = %s", (item_id,)).fetchone()
+    if not r:
+        raise HTTPException(404, "not found")
+    if r["source"] != "hn":
+        return {"comments": [], "total": 0, "url": r["url"], "note": "Comments for this source aren't collected yet."}
+    hit = _comment_cache.get(item_id)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    try:
+        tree = httpx.get(f"https://hn.algolia.com/api/v1/items/{r['external_id']}", timeout=15).json()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, "Hacker News didn't answer") from e
+    flat: list[dict] = []
+
+    def walk(node: dict, depth: int) -> None:
+        for c in node.get("children") or []:
+            if len(flat) >= 200:
+                return
+            if c.get("author") and c.get("text"):
+                flat.append({"id": str(c["id"]), "author": c["author"], "text": _hn_text(c["text"]),
+                             "posted_at": c.get("created_at"), "depth": min(depth, 6)})
+            walk(c, depth + 1)
+
+    walk(tree, 0)
+    out = {"comments": flat, "total": len(flat),
+           "url": f"https://news.ycombinator.com/item?id={r['external_id']}"}
+    _comment_cache[item_id] = (time.time(), out)
+    if len(_comment_cache) > 200:
+        _comment_cache.pop(min(_comment_cache, key=lambda k: _comment_cache[k][0]), None)
+    return out
 
 
 @app.get("/api/items")
@@ -140,6 +220,7 @@ def items(ids: str = Query(..., max_length=5000)):
     wanted = [i for i in ids.split(",") if i][:50]
     with db.pool.connection() as conn:
         rows = conn.execute("SELECT * FROM items WHERE id = ANY(%s)", (wanted,)).fetchall()
+    link_context(rows)
     return {"items": [to_api(r) for r in rows]}
 
 
@@ -295,6 +376,17 @@ class WAuthor(BaseModel):
     handle: str | None = Field(default=None, max_length=200)
 
 
+class WContext(BaseModel):
+    """The post a reply answers, or the post a quote embeds."""
+    kind: Literal["reply_to", "quote"]
+    external_id: str | None = Field(default=None, max_length=500)
+    url: str | None = Field(default=None, max_length=2000)
+    author: WAuthor = WAuthor()
+    text: str | None = Field(default=None, max_length=5000)
+    posted_at: datetime | None = None
+    media: list[dict] = Field(default=[], max_length=4)
+
+
 class WItem(BaseModel):
     external_id: str = Field(max_length=500)
     url: str | None = Field(default=None, max_length=2000)
@@ -307,6 +399,7 @@ class WItem(BaseModel):
     found_via: Literal["follow", "feed"] = "follow"
     kind: Literal["post", "short", "event"] = "post"
     tabs: list[str] = []
+    context: list["WContext"] = Field(default=[], max_length=3)
 
 
 class Ingest(BaseModel):
@@ -330,6 +423,12 @@ def ingest(body: Ingest):
         "media": [m for m in it.media if str(m.get("url", "")).startswith("/media/")],
         "metrics": it.metrics,
         "discovery": it.found_via == "feed",
+        "context": [{
+            "kind": c.kind, "external_id": c.external_id, "url": c.url,
+            "author": c.author.model_dump(), "text": c.text,
+            "posted_at": c.posted_at.isoformat() if c.posted_at else None,
+            "media": [m for m in c.media if str(m.get("url", "")).startswith("/media/")],
+        } for c in it.context],
     } for it in body.items]
     with db.pool.connection() as conn:
         new = db.upsert_items(conn, f"win-{body.source}", items, update=True)
@@ -345,7 +444,7 @@ def batch(limit: int = Query(64, ge=1, le=256)):
                             WHERE llm IS NULL AND kind <> 'short'
                               AND (lease_until IS NULL OR lease_until < now())
                             ORDER BY fetched_at DESC LIMIT %s FOR UPDATE SKIP LOCKED)
-               RETURNING id, source, title, body, author_name, author_handle, url""",
+               RETURNING id, source, title, body, author_name, author_handle, url, left(article, 8000) AS article""",
             (limit,),
         ).fetchall()
     profile = PROFILE.read_text() if PROFILE.exists() else ""
@@ -353,7 +452,8 @@ def batch(limit: int = Query(64, ge=1, le=256)):
         "batch_id": str(uuid.uuid4()),
         "profile": profile,
         "items": [{"id": r["id"], "source": r["source"], "title": r["title"], "text": r["body"],
-                   "author": {"name": r["author_name"], "handle": r["author_handle"]}, "url": r["url"]}
+                   "author": {"name": r["author_name"], "handle": r["author_handle"]}, "url": r["url"],
+                   "article": r["article"]}
                   for r in rows],
     }
 

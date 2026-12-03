@@ -25,6 +25,12 @@ export const api = {
     if (cursor) q.set('cursor', cursor);
     return call(`/api/feed?${q}`);
   },
+  item(id) {
+    return MOCK ? mock.item(id) : call(`/api/items/${encodeURIComponent(id)}`);
+  },
+  comments(id) {
+    return MOCK ? mock.comments(id) : call(`/api/items/${encodeURIComponent(id)}/comments`);
+  },
   items(ids) {
     if (MOCK) return mock.items(ids);
     return call(`/api/items?ids=${encodeURIComponent(ids.join(','))}`);

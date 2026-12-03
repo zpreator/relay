@@ -8,7 +8,7 @@ from datetime import timedelta
 import yaml
 
 from .. import db
-from . import cachecow, espn, hn, rss
+from . import articles, cachecow, espn, hn, rss
 
 log = logging.getLogger("relay.collect")
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sources.yml"
@@ -20,6 +20,7 @@ JOBS = {
     "hn": ("HACKER NEWS", 1200, hn.run),
     "espn": ("SPORTS NEWS", 300, espn.run),
     "scores": ("LIVE SCORES", 60, espn.run_scores),
+    "articles": ("ARTICLE READER", 300, articles.run),
 }
 
 
@@ -28,10 +29,11 @@ def load_cfg() -> dict:
 
 
 def record(conn, jid: str, state: str, note: str | None, every: int) -> None:
-    n = conn.execute(
-        "SELECT count(*) AS n FROM items WHERE collector = %s AND fetched_at > now() - interval '24 hours'",
-        (jid,),
-    ).fetchone()["n"]
+    if jid == "articles":  # creates no items; count articles read instead
+        q = "SELECT count(*) AS n FROM items WHERE article_at > now() - interval '24 hours' AND (article IS NOT NULL OR excerpt IS NOT NULL) AND %s = %s"
+    else:
+        q = "SELECT count(*) AS n FROM items WHERE collector = %s AND fetched_at > now() - interval '24 hours'"
+    n = conn.execute(q, (jid,) if jid != "articles" else (1, 1)).fetchone()["n"]
     now = db.utcnow()
     conn.execute(
         """INSERT INTO collectors (id, name, node, last_run, next_run, state, note, items_24h)

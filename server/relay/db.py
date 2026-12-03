@@ -38,15 +38,15 @@ def utcnow() -> datetime:
 
 _UPSERT = """
 INSERT INTO items (id, collector, source, external_id, kind, tabs, title, body, url,
-                   author_name, author_handle, posted_at, media, metrics, discovery, weight)
+                   author_name, author_handle, posted_at, media, metrics, discovery, weight, context)
 VALUES (%(id)s, %(collector)s, %(source)s, %(external_id)s, %(kind)s, %(tabs)s, %(title)s, %(body)s,
         %(url)s, %(author_name)s, %(author_handle)s, %(posted_at)s, %(media)s, %(metrics)s,
-        %(discovery)s, %(weight)s)
+        %(discovery)s, %(weight)s, %(context)s)
 ON CONFLICT (source, external_id) DO {action}
 RETURNING (xmax = 0) AS inserted
 """
 _ON_UPDATE = ("UPDATE SET metrics = EXCLUDED.metrics, title = EXCLUDED.title, media = EXCLUDED.media, "
-              "weight = EXCLUDED.weight")
+              "weight = EXCLUDED.weight, context = COALESCE(EXCLUDED.context, items.context)")
 
 
 def upsert_items(conn, collector: str, items: list[dict], update: bool = False) -> int:
@@ -76,6 +76,7 @@ def upsert_items(conn, collector: str, items: list[dict], update: bool = False) 
                 "metrics": Jsonb(it.get("metrics") or {}),
                 "discovery": bool(it.get("discovery")),
                 "weight": float(it.get("weight", 1.0)),
+                "context": Jsonb(it["context"]) if it.get("context") else None,
             }
             cur.execute(sql, row)
             r = cur.fetchone()

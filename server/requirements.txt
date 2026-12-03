@@ -6,3 +6,4 @@ httpx==0.28.1
 PyYAML==6.0.2
 python-multipart==0.0.20
 tzdata==2024.2
+trafilatura==2.0.0
