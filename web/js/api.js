@@ -31,6 +31,10 @@ export const api = {
   comments(id) {
     return MOCK ? mock.comments(id) : call(`/api/items/${encodeURIComponent(id)}/comments`);
   },
+  refreshNow(tab) {
+    if (MOCK) return Promise.resolve({ scores_refreshed: false });
+    return call(`/api/refresh?tab=${encodeURIComponent(tab)}`, { method: 'POST' });
+  },
   items(ids) {
     if (MOCK) return mock.items(ids);
     return call(`/api/items?ids=${encodeURIComponent(ids.join(','))}`);

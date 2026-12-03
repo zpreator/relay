@@ -410,6 +410,7 @@ async function refresh() {
   btn.classList.add('busy');
   const tab = currentTab();
   try {
+    await api.refreshNow(tab).catch(() => {}); // fresh scoreboards first (server rate-limits this)
     await loadStatus();
     if (tab === 'shorts') { shorts.reset(); await shorts.activate(); }
     else { delete states[tab]; state = null; show(tab); }
@@ -419,6 +420,47 @@ async function refresh() {
   }
 }
 $('#refreshBtn').innerHTML = radarSvg();
+
+/* ---------------- pull to refresh ---------------- */
+const ptr = $('#ptr');
+ptr.querySelector('.ptr-radar').innerHTML = radarSvg();
+const PTR_AT = 64;
+let ptrStart = null;
+let ptrPull = 0;
+let ptrBusy = false;
+const canPull = () => !ptrBusy && !detailFor && currentTab() !== 'shorts' && window.scrollY <= 0
+  && !document.querySelector('dialog[open]') && $('#boot').hidden;
+function setPull(px, mode = '') {
+  ptr.style.height = `${px}px`;
+  const main = $('#main');
+  main.style.transform = px ? `translateY(${px}px)` : '';
+  main.classList.toggle('pulling', mode === 'drag');
+  ptr.classList.toggle('dragging', mode === 'drag');
+  ptr.classList.toggle('ready', px >= PTR_AT && mode !== 'busy');
+  ptr.classList.toggle('busy', mode === 'busy');
+  ptr.querySelector('.ptr-txt').textContent = mode === 'busy' ? 'SCANNING' : px >= PTR_AT ? 'RELEASE TO SCAN' : 'PULL TO SCAN';
+}
+window.addEventListener('touchstart', (e) => {
+  ptrStart = canPull() && e.touches.length === 1 ? e.touches[0].clientY : null;
+  ptrPull = 0;
+}, { passive: true });
+window.addEventListener('touchmove', (e) => {
+  if (ptrStart == null) return;
+  const dy = e.touches[0].clientY - ptrStart;
+  if (dy <= 0 || window.scrollY > 0) { ptrStart = null; setPull(0); return; }
+  ptrPull = Math.min(110, dy * 0.5);
+  setPull(ptrPull, 'drag');
+}, { passive: true });
+window.addEventListener('touchend', async () => {
+  if (ptrStart == null) return;
+  ptrStart = null;
+  if (ptrPull >= PTR_AT) {
+    ptrBusy = true;
+    setPull(56, 'busy');
+    try { await refresh(); } finally { ptrBusy = false; }
+  }
+  setPull(0);
+}, { passive: true });
 $('#refreshBtn').addEventListener('click', refresh);
 $('#logo').addEventListener('click', () => go(currentTab()));
 

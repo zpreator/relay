@@ -15,17 +15,20 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 import httpx
+import yaml
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from . import db
+from .collect import espn
 from .rank import TABS, WINDOW, rank
 
 app = FastAPI(title="Relay", docs_url=None, redoc_url=None)
 MEDIA_DIR = pathlib.Path(os.environ.get("MEDIA_DIR", "/data/media"))
 PROFILE = pathlib.Path(__file__).resolve().parent.parent / "config" / "profile.md"
+SOURCES = PROFILE.with_name("sources.yml")
 
 
 @app.on_event("startup")
@@ -222,6 +225,30 @@ def items(ids: str = Query(..., max_length=5000)):
         rows = conn.execute("SELECT * FROM items WHERE id = ANY(%s)", (wanted,)).fetchall()
     link_context(rows)
     return {"items": [to_api(r) for r in rows]}
+
+
+_refresh_lock = threading.Lock()
+_last_forced = 0.0
+
+
+@app.post("/api/refresh")
+def refresh_now(tab: str = "mixed"):
+    """Pull-to-refresh: fetch scoreboards right away (at most every 20 s) before the app reloads."""
+    global _last_forced
+    if tab not in ("sports", "mixed") or not _refresh_lock.acquire(blocking=False):
+        return {"scores_refreshed": False}
+    try:
+        if time.time() - _last_forced < 20:
+            return {"scores_refreshed": False}
+        _last_forced = time.time()
+        cfg = yaml.safe_load(SOURCES.read_text()) or {}
+        with db.pool.connection() as conn, conn.transaction():
+            espn.run_scores(conn, cfg, force=True)
+        return {"scores_refreshed": True}
+    except Exception:  # noqa: BLE001 - a failed fetch just means the app shows what's stored
+        return {"scores_refreshed": False}
+    finally:
+        _refresh_lock.release()
 
 
 # ---------------------------------------------------------------- status

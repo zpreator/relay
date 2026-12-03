@@ -171,10 +171,10 @@ _HOT = """SELECT 1 FROM items WHERE kind = 'score' AND (
           LIMIT 1"""
 
 
-def run_scores(conn, cfg: dict) -> int | tuple:
+def run_scores(conn, cfg: dict, force: bool = False) -> int | tuple:
     global _last_quiet_run
     hot = conn.execute(_HOT).fetchone() is not None
-    if not hot and time.time() - _last_quiet_run < 600:
+    if not force and not hot and time.time() - _last_quiet_run < 600:
         return 0
     _last_quiet_run = time.time()
     sp = cfg.get("sports") or {}
