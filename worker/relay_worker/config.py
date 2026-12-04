@@ -9,6 +9,7 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(r"C:\relay")
 ENV_VAR = "RELAY_CONFIG"
+DEFAULT_RUNS_PER_DAY = {"instagram": 2, "x": 4, "x-foryou": 3, "linkedin": 1}
 
 
 class ConfigError(Exception):
@@ -22,6 +23,11 @@ class Config:
     server_timeout_s: float = 10.0
     llm_enabled: bool = False
     games: list[str] = field(default_factory=list)
+    gpu_busy_percent: int = 70  # GPU use above this (median, two checks running), not Ollama's, counts as a game
+    resume_after_min: float = 10.0  # resume this long after the last sign of a game
+    # Collector runs per day; each run is spaced 24 h / n apart with +-jitter_min of random jitter.
+    runs_per_day: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_RUNS_PER_DAY))
+    jitter_min: float = 20.0
     source: Path | None = None  # the file it was loaded from; None = built-in defaults
 
     @property
@@ -73,11 +79,18 @@ def load(explicit: str | None = None) -> Config:
     server = data.get("server", {})
     llm = data.get("llm", {})
     guard = data.get("guard", {})
+    schedule = data.get("schedule", {})
+    runs = dict(DEFAULT_RUNS_PER_DAY)
+    runs.update({k: float(v) for k, v in schedule.get("runs_per_day", {}).items()})
     return Config(
         root=Path(paths.get("root", DEFAULT_ROOT)),
         server_url=str(server.get("url", "")).rstrip("/"),
         server_timeout_s=float(server.get("timeout_s", 10.0)),
         llm_enabled=bool(llm.get("enabled", False)),
-        games=list(guard.get("games", [])),
+        games=[str(g).lower() for g in guard.get("games", [])],
+        gpu_busy_percent=int(guard.get("gpu_busy_percent", 70)),
+        resume_after_min=float(guard.get("resume_after_min", 10)),
+        runs_per_day=runs,
+        jitter_min=float(schedule.get("jitter_min", 20)),
         source=path,
     )

@@ -15,5 +15,20 @@ timeout_s = 10
 enabled = false
 
 [guard]
-# Process names (e.g. "eldenring.exe") that count as a game running. Filled in at build step 4.
+# Process names (as Task Manager's Details tab shows them, e.g. "eldenring.exe") that count as a game.
 games = []
+# A game is also assumed when the GPU stays busier than this (median of a few samples, two checks in a row).
+# Desktop use on this PC peaks around 45%; games hold 80-99%.
+gpu_busy_percent = 70
+# Resume this many minutes after the last sign of a game.
+resume_after_min = 10
+
+[schedule]
+# Runs per day for each collector (0 turns it off); each run is jittered by +-jitter_min minutes.
+jitter_min = 20
+
+[schedule.runs_per_day]
+instagram = 2
+x = 4
+x-foryou = 3
+linkedin = 1
