@@ -10,11 +10,12 @@ import json
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .browser import WrongUser
+from .browser import ProfileBusy, WrongUser
 from .collectors.base import Collector, LoginNeeded, PopupBlocking, Post, RateLimited
 from .config import Config
 from .server import ServerError, TokenUnavailable, WorkerAPI
@@ -50,6 +51,16 @@ def save_run(cfg: Config, name: str, state: str, note: str | None, accepted: int
     entry["runs"] = [r for r in entry["runs"] if datetime.fromisoformat(r["at"]) > cutoff]
     entry["runs"].append({"at": now.isoformat(), "accepted": accepted})
     entry.update(last_run=now.isoformat(), state=state, note=note)
+    _write_state(cfg, data)
+
+
+def set_next_due(cfg: Config, name: str, when: datetime | None) -> None:
+    data = load_state(cfg)
+    data.setdefault(name, {"runs": []})["next_due"] = when.isoformat() if when else None
+    _write_state(cfg, data)
+
+
+def _write_state(cfg: Config, data: dict) -> None:
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
     tmp = _state_file(cfg).with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -66,7 +77,7 @@ def heartbeat_collectors(cfg: Config) -> list[dict]:
             "last_run": e.get("last_run"),
             "items_24h": sum(r["accepted"] for r in e.get("runs", []) if datetime.fromisoformat(r["at"]) > cutoff),
             "state": e.get("state", "ok"),
-            "note": (e.get("note") or None) and e["note"][:80],
+            "note": ((e.get("note") or None) and e["note"][:80]) if e.get("last_run") else "NOT RUN YET",
         })
     return out
 
@@ -157,57 +168,93 @@ def to_ingest(post: Post, media: list[dict]) -> dict:
 
 # ------------------------------------------------------------------ the run
 
-def run_send(cfg: Config, collector: Collector) -> int:
+# States the loop must not retry on its own: the owner has to run `login` again first.
+NEEDS_OWNER = ("LOGIN NEEDED", "POP-UP: RUN LOGIN")
+
+
+@dataclass
+class RunResult:
+    code: int  # 0 ok, 3 login, 4 rate limited, 5 no posts, 6 pop-up, 7 server, 8 profile busy
+    summary: str
+    state: str | None = None  # None when nothing was recorded (e.g. profile busy)
+    note: str | None = None
+
+
+def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResult:
+    """Collect, upload media, ingest, record the run. No printing and no heartbeat (callers do that).
+    Raises WrongUser: running as the wrong Windows user is never recoverable inside the run."""
     name = collector.name
+    uploader = MediaUploader(api)
+    items: list[dict] = []
+
+    def on_done(context, posts: list[Post]) -> None:
+        for p in posts:
+            items.append(to_ingest(p, uploader.post_media(context, p)))
+
+    started = time.monotonic()
+    state, note, code = "ok", None, 0
+    try:
+        collector.collect(cfg, on_done=on_done)
+    except ProfileBusy:
+        return RunResult(8, f"{name}: the browser profile is open elsewhere (login running?); will retry")
+    except LoginNeeded:
+        state, note, code = "down", "LOGIN NEEDED", 3
+    except RateLimited:
+        state, note, code = "down", "RATE LIMITED", 4
+    except PopupBlocking:
+        state, note, code = "down", "POP-UP: RUN LOGIN", 6
+    except ServerError as e:
+        save_run(cfg, name, "down", "SERVER ERROR", 0)
+        return RunResult(7, f"{name}: server error during media upload: {e}", "down", "SERVER ERROR")
+
+    result = {"accepted": 0, "duplicates": 0}
+    if items:
+        try:
+            result = api.ingest(collector.source, items)
+        except ServerError as e:
+            state, note, code = "down", "INGEST FAILED", 7
+            save_run(cfg, name, state, note, 0)
+            return RunResult(code, f"{name}: ingest failed: {e}", state, note)
+    elif code == 0:
+        state, note, code = "stale", "NO POSTS", 5
+
+    save_run(cfg, name, state, note, result["accepted"])
+    took = time.monotonic() - started
+    summary = (f"{name}: {len(items)} posts in {took:.0f} s; server accepted {result['accepted']} new, "
+               f"{result['duplicates']} already known; media uploaded {uploader.uploaded}, failed {uploader.failed}"
+               + (f"; state {state.upper()} ({note})" if note else ""))
+    return RunResult(code, summary, state, note)
+
+
+def run_send(cfg: Config, collector: Collector) -> int:
+    """`once <collector>`: one run, then a heartbeat so the UPLINK panel shows it straight away."""
     try:
         api = WorkerAPI(cfg)  # fails fast on a missing token or server before touching any site
     except (TokenUnavailable, ServerError) as e:
-        print(f"{name}: can't reach the server: {e}")
+        print(f"{collector.name}: can't reach the server: {e}")
         return 7
-
     with api:
-        uploader = MediaUploader(api)
-        items: list[dict] = []
-
-        def on_done(context, posts: list[Post]) -> None:
-            for p in posts:
-                items.append(to_ingest(p, uploader.post_media(context, p)))
-
-        started = time.monotonic()
-        state, note, code = "ok", None, 0
         try:
-            posts = collector.collect(cfg, on_done=on_done)
+            r = run_collector(cfg, collector, api)
         except WrongUser as e:
             print(f"Can't open the profile: {e}")
             return 1
-        except LoginNeeded:
-            state, note, code, posts = "down", "LOGIN NEEDED", 3, []
-        except RateLimited:
-            state, note, code, posts = "down", "RATE LIMITED", 4, []
-        except PopupBlocking:
-            state, note, code, posts = "down", "POP-UP: RUN LOGIN", 6, []
-        except ServerError as e:
-            print(f"{name}: server error during media upload: {e}")
-            return 7
-
-        result = {"accepted": 0, "duplicates": 0}
-        if items:
-            try:
-                result = api.ingest(collector.source, items)
-            except ServerError as e:
-                print(f"{name}: ingest failed: {e}")
-                state, note, code = "down", "INGEST FAILED", 7
-        elif code == 0:
-            state, note, code = "stale", "NO POSTS", 5
-
-        save_run(cfg, name, state, note, result["accepted"])
+        print(r.summary)
         try:
             api.heartbeat("running", None, heartbeat_collectors(cfg), gpu_info())
         except ServerError as e:
-            print(f"{name}: heartbeat failed: {e}")
+            print(f"{collector.name}: heartbeat failed: {e}")
+    return r.code
 
-    took = time.monotonic() - started
-    print(f"{name}: {len(items)} posts in {took:.0f} s; server accepted {result['accepted']} new, "
-          f"{result['duplicates']} already known; media uploaded {uploader.uploaded}, failed {uploader.failed}"
-          + (f"; state {state.upper()} ({note})" if note else ""))
-    return code
+
+def clear_owner_blocks(cfg: Config) -> list[str]:
+    """After `login`: collectors stopped for LOGIN NEEDED or a pop-up may run again on the next loop pass."""
+    data = load_state(cfg)
+    cleared = []
+    for name, e in data.items():
+        if e.get("note") in NEEDS_OWNER:
+            e.update(state="stale", note="SIGNED IN AGAIN; NEXT RUN SOON", next_due=_now().isoformat())
+            cleared.append(name)
+    if cleared:
+        _write_state(cfg, data)
+    return cleared
