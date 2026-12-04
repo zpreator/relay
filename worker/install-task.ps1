@@ -8,6 +8,7 @@
 # - is checked again every 5 minutes, so a worker that crashed is started again (a second copy is
 #   never started while one runs);
 # - restarts on failure, has no time limit, and runs at below-normal priority.
+# It grants relay "Log on as a batch job" if missing (Windows requires it for that kind of task).
 # Before changing anything it notes the Python version and any existing task in C:\relay\logs\changes.md
 # and exports the old task to C:\relay\logs\task-backup-<time>.xml, so it can be rolled back.
 
@@ -46,6 +47,30 @@ if ($Remove) {
 }
 
 if (-not (Test-Path $exe)) { throw "$exe not found: set up the venv first (worker\README.md)." }
+
+# A task that runs while nobody is signed in logs relay on as a batch job. Windows doesn't give standard
+# accounts that right by default (the task then fails with 0x80070569), so grant it to relay alone.
+function Grant-BatchLogon([string]$account) {
+    $sid = (New-Object Security.Principal.NTAccount($account)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $dir = Join-Path $env:TEMP "relay-secpol-$stamp"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    secedit /export /cfg "$dir\current.inf" /areas USER_RIGHTS | Out-Null
+    $line = (Select-String -Path "$dir\current.inf" -Pattern '^SeBatchLogonRight\s*=' | Select-Object -First 1).Line
+    $holders = if ($line) { ($line -split '=', 2)[1].Trim() -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } } else { @() }
+    if ($holders -contains "*$sid") { Remove-Item -Recurse -Force $dir; return $false }
+    $new = @($holders) + "*$sid"
+    @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1', '[Privilege Rights]',
+      "SeBatchLogonRight = $($new -join ',')") | Out-File "$dir\grant.inf" -Encoding unicode
+    secedit /configure /db "$dir\grant.sdb" /cfg "$dir\grant.inf" /areas USER_RIGHTS /quiet | Out-Null
+    $ok = $LASTEXITCODE -eq 0
+    Remove-Item -Recurse -Force $dir
+    if (-not $ok) { throw "Couldn't grant 'Log on as a batch job' to $account (secedit exit $LASTEXITCODE)." }
+    return $true
+}
+if (Grant-BatchLogon "$env:COMPUTERNAME\relay") {
+    $lines += "- granted 'Log on as a batch job' (SeBatchLogonRight) to relay"
+    Write-Host "Granted relay 'Log on as a batch job' (needed to run while nobody is signed in)."
+}
 
 $cred = Get-Credential -UserName "$env:COMPUTERNAME\relay" `
     -Message 'Password for the relay account. Task Scheduler stores it so the worker can run while nobody is signed in.'
