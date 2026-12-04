@@ -6,9 +6,8 @@
 root = 'C:\relay'
 
 [server]
-# LAN address of the backend on LXC 115. The port is fixed by the server session;
-# until then doctor reports "server not built yet".
-url = "http://192.168.0.247:<port>"
+# LAN address of the backend on LXC 115 (nginx in front of the API).
+url = "http://192.168.0.247:3005"
 timeout_s = 10
 
 [llm]
