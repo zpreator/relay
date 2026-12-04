@@ -153,7 +153,9 @@ class Collector:
         if LOGIN_WALL.search(page.url):
             raise LoginNeeded(page.url.split("?")[0])
 
-    def collect(self, cfg: Config, snapshot_dir: Path | None = None) -> list[Post]:
+    def collect(self, cfg: Config, snapshot_dir: Path | None = None, on_done=None) -> list[Post]:
+        """Collect posts. `on_done(context, posts)` runs before the browser closes (media downloads
+        need the signed-in session, and some media links expire within hours)."""
         posts: dict[str, Post] = {}
         pending: list = []  # matching Response objects; bodies are read outside the event handler
         n_saved = 0
@@ -233,8 +235,11 @@ class Collector:
                 (snapshot_dir / "page.html").write_text(page.content(), encoding="utf-8")
                 (snapshot_dir / "page-url.txt").write_text(page.url, encoding="utf-8")
 
-        result = list(posts.values())[: self.max_posts]
-        result.sort(key=lambda p: p.posted_at or "", reverse=True)
+            result = list(posts.values())[: self.max_posts]
+            result.sort(key=lambda p: p.posted_at or "", reverse=True)
+            if on_done is not None:
+                page.remove_listener("response", on_response)
+                on_done(context, result)
         return result
 
 

@@ -1,0 +1,213 @@
+"""`once <collector>`: collect, upload media, ingest into the server, report in the heartbeat.
+
+Per-collector run history lives in <root>\\state\\collectors.json; the heartbeat reports from it,
+so the app's UPLINK panel shows each Windows collector with its last run, 24 h count and state.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from .browser import WrongUser
+from .collectors.base import Collector, LoginNeeded, PopupBlocking, Post, RateLimited
+from .config import Config
+from .server import ServerError, TokenUnavailable, WorkerAPI
+
+IMAGE_MAX = 15 * 1024 * 1024
+VIDEO_MAX = 60 * 1024 * 1024
+_EXT = {"image/jpeg": "jpg", "image/jpg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif",
+        "video/mp4": "mp4", "video/webm": "webm"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ------------------------------------------------------------------ local run history
+
+def _state_file(cfg: Config) -> Path:
+    return cfg.state_dir / "collectors.json"
+
+
+def load_state(cfg: Config) -> dict[str, Any]:
+    try:
+        return json.loads(_state_file(cfg).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_run(cfg: Config, name: str, state: str, note: str | None, accepted: int) -> None:
+    data = load_state(cfg)
+    entry = data.setdefault(name, {"runs": []})
+    now = _now()
+    cutoff = now - timedelta(hours=24)
+    entry["runs"] = [r for r in entry["runs"] if datetime.fromisoformat(r["at"]) > cutoff]
+    entry["runs"].append({"at": now.isoformat(), "accepted": accepted})
+    entry.update(last_run=now.isoformat(), state=state, note=note)
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    tmp = _state_file(cfg).with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(_state_file(cfg))
+
+
+def heartbeat_collectors(cfg: Config) -> list[dict]:
+    cutoff = _now() - timedelta(hours=24)
+    out = []
+    for name, e in sorted(load_state(cfg).items()):
+        out.append({
+            "id": f"win-{name}"[:40],
+            "name": name.upper()[:40],
+            "last_run": e.get("last_run"),
+            "items_24h": sum(r["accepted"] for r in e.get("runs", []) if datetime.fromisoformat(r["at"]) > cutoff),
+            "state": e.get("state", "ok"),
+            "note": (e.get("note") or None) and e["note"][:80],
+        })
+    return out
+
+
+def gpu_info() -> dict | None:
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=15, check=True,
+        ).stdout.strip().splitlines()[0]
+        name, used, total = [s.strip() for s in out.split(",")]
+        return {"name": name, "memory_used_mb": int(used), "memory_total_mb": int(total)}
+    except (subprocess.SubprocessError, OSError, ValueError, IndexError):
+        return None
+
+
+# ------------------------------------------------------------------ media
+
+class MediaUploader:
+    """Downloads media through the signed-in browser session and uploads it to the server."""
+
+    def __init__(self, api: WorkerAPI):
+        self.api = api
+        self.cache: dict[str, str | None] = {}  # source URL -> server URL (None = failed)
+        self.uploaded = 0
+        self.failed = 0
+
+    def _one(self, context, url: str | None, kind: str) -> str | None:
+        if not url or not url.startswith("http"):
+            return None
+        if url in self.cache:
+            return self.cache[url]
+        server_url = None
+        try:
+            r = context.request.get(url, timeout=60_000, fail_on_status_code=False)
+            ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+            ext = _EXT.get(ctype)
+            if r.ok and ext:
+                body = r.body()
+                limit = VIDEO_MAX if ext in ("mp4", "webm") else IMAGE_MAX
+                if len(body) <= limit:
+                    server_url = self.api.upload_media(body, ext)
+        except ServerError:
+            raise  # auth or server trouble: stop the run, don't silently drop everything
+        except Exception:
+            server_url = None
+        self.cache[url] = server_url
+        if server_url:
+            self.uploaded += 1
+        else:
+            self.failed += 1
+        return server_url
+
+    def post_media(self, context, post: Post) -> list[dict]:
+        out = []
+        for m in post.media:
+            poster = self._one(context, m.get("poster"), "image") if m.get("poster") else None
+            if m.get("type") == "video":
+                video = self._one(context, m.get("url"), "video")
+                if video:
+                    out.append({"type": "video", "url": video, "poster": poster, "w": m.get("w"), "h": m.get("h")})
+                elif poster:  # e.g. LinkedIn's streamed video, or a video over the size cap
+                    out.append({"type": "image", "url": poster, "w": m.get("w"), "h": m.get("h")})
+            else:
+                image = self._one(context, m.get("url"), "image")
+                if image:
+                    out.append({"type": "image", "url": image, "w": m.get("w"), "h": m.get("h")})
+        return out[:20]
+
+
+def to_ingest(post: Post, media: list[dict]) -> dict:
+    return {
+        "external_id": post.external_id,
+        "url": post.url,
+        "author": {"name": post.author.get("name"), "handle": post.author.get("handle")},
+        "title": post.title,
+        "text": (post.text or None) and post.text[:20000],
+        "posted_at": post.posted_at,
+        "media": media,
+        "metrics": post.metrics,
+        "found_via": "feed" if post.found_via == "discovery" else "follow",
+        "kind": "post",
+        "tabs": [],  # tabs are assigned by ranking; until the LLM layer exists, posts land in MIX
+    }
+
+
+# ------------------------------------------------------------------ the run
+
+def run_send(cfg: Config, collector: Collector) -> int:
+    name = collector.name
+    try:
+        api = WorkerAPI(cfg)  # fails fast on a missing token or server before touching any site
+    except (TokenUnavailable, ServerError) as e:
+        print(f"{name}: can't reach the server: {e}")
+        return 7
+
+    with api:
+        uploader = MediaUploader(api)
+        items: list[dict] = []
+
+        def on_done(context, posts: list[Post]) -> None:
+            for p in posts:
+                items.append(to_ingest(p, uploader.post_media(context, p)))
+
+        started = time.monotonic()
+        state, note, code = "ok", None, 0
+        try:
+            posts = collector.collect(cfg, on_done=on_done)
+        except WrongUser as e:
+            print(f"Can't open the profile: {e}")
+            return 1
+        except LoginNeeded:
+            state, note, code, posts = "down", "LOGIN NEEDED", 3, []
+        except RateLimited:
+            state, note, code, posts = "down", "RATE LIMITED", 4, []
+        except PopupBlocking:
+            state, note, code, posts = "down", "POP-UP: RUN LOGIN", 6, []
+        except ServerError as e:
+            print(f"{name}: server error during media upload: {e}")
+            return 7
+
+        result = {"accepted": 0, "duplicates": 0}
+        if items:
+            try:
+                result = api.ingest(collector.source, items)
+            except ServerError as e:
+                print(f"{name}: ingest failed: {e}")
+                state, note, code = "down", "INGEST FAILED", 7
+        elif code == 0:
+            state, note, code = "stale", "NO POSTS", 5
+
+        save_run(cfg, name, state, note, result["accepted"])
+        try:
+            api.heartbeat("running", None, heartbeat_collectors(cfg), gpu_info())
+        except ServerError as e:
+            print(f"{name}: heartbeat failed: {e}")
+
+    took = time.monotonic() - started
+    print(f"{name}: {len(items)} posts in {took:.0f} s; server accepted {result['accepted']} new, "
+          f"{result['duplicates']} already known; media uploaded {uploader.uploaded}, failed {uploader.failed}"
+          + (f"; state {state.upper()} ({note})" if note else ""))
+    return code
