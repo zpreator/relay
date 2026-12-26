@@ -85,6 +85,9 @@ def export_cookies(cfg: Config) -> int:
         if not signed_in:
             signed_out.append(name)
         print(f"  {name:<10} {len(mine):>3} cookies   signed in: {'yes' if signed_in else 'NO'}")
+        if not signed_in and mine:
+            # Names only, never values: shows whether the site uses a different session cookie.
+            print(f"             cookie names: {', '.join(sorted({c['name'] for c in mine}))}")
     if signed_out:
         print("Not signed in: " + ", ".join(signed_out) + ". Run login again as the relay user.")
         return 1
