@@ -192,17 +192,19 @@ def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResul
             items.append(to_ingest(p, uploader.post_media(context, p)))
 
     started = time.monotonic()
-    state, note, code = "ok", None, 0
+    state, note, code, detail = "ok", None, 0, ""
+    failure_dir = cfg.logs_dir / "failures" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    _prune_failures(cfg)
     try:
-        collector.collect(cfg, on_done=on_done)
+        collector.collect(cfg, on_done=on_done, failure_dir=failure_dir)
     except ProfileBusy:
         return RunResult(8, f"{name}: the browser profile is open elsewhere (login running?); will retry")
-    except LoginNeeded:
-        state, note, code = "down", "LOGIN NEEDED", 3
+    except LoginNeeded as e:
+        state, note, code, detail = "down", "LOGIN NEEDED", 3, f"landed on {e}"
     except RateLimited:
         state, note, code = "down", "RATE LIMITED", 4
-    except PopupBlocking:
-        state, note, code = "down", "POP-UP: RUN LOGIN", 6
+    except PopupBlocking as e:
+        state, note, code, detail = "down", "POP-UP: RUN LOGIN", 6, f'pop-up "{e}"'
     except ServerError as e:
         save_run(cfg, name, "down", "SERVER ERROR", 0)
         return RunResult(7, f"{name}: server error during media upload: {e}", "down", "SERVER ERROR")
@@ -222,8 +224,24 @@ def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResul
     took = time.monotonic() - started
     summary = (f"{name}: {len(items)} posts in {took:.0f} s; server accepted {result['accepted']} new, "
                f"{result['duplicates']} already known; media uploaded {uploader.uploaded}, failed {uploader.failed}"
-               + (f"; state {state.upper()} ({note})" if note else ""))
+               + (f"; state {state.upper()} ({note})" if note else "")
+               + (f"; {detail}" if detail else "")
+               + (f"; screenshot in {failure_dir}" if failure_dir.exists() else ""))
     return RunResult(code, summary, state, note)
+
+
+def _prune_failures(cfg: Config, keep_days: int = 14) -> None:
+    """Failure screenshots older than two weeks go: they hold page content and add up."""
+    root = cfg.logs_dir / "failures"
+    if not root.is_dir():
+        return
+    cutoff = time.time() - keep_days * 86400
+    for d in root.iterdir():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d)
+        except OSError:
+            pass
 
 
 def run_send(cfg: Config, collector: Collector) -> int:
