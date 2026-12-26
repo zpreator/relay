@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from ..browser import open_profile
+from ..browser import block_notifications, open_profile
 from ..config import Config
 
 # Page URLs that mean the session is gone. Checked after the feed loads and after every scroll.
@@ -156,9 +156,51 @@ class Collector:
         if LOGIN_WALL.search(page.url):
             raise LoginNeeded(page.url.split("?")[0])
 
-    def collect(self, cfg: Config, snapshot_dir: Path | None = None, on_done=None) -> list[Post]:
+    def _scroll_feed(self, page, posts, drain, harvest_page) -> None:
+        self.open_feed(page)
+        page.wait_for_timeout(random.uniform(3000, 5000))
+        self._check_page(page)
+        drain()
+        harvest_page(page)
+        # Scroll from the middle of the feed: at (0, 0) the wheel lands on fixed sidebars and nothing moves.
+        vp = page.viewport_size or {"width": 1280, "height": 900}
+        page.mouse.move(vp["width"] * 0.5, vp["height"] * 0.6)
+        scrolls = 0
+        self.stats = {"scrolls": 0, "moved": 0, "page_down": 0, "popups_closed": 0}
+        while len(posts) < self.max_posts and scrolls < self.max_scrolls:
+            self._close_popup(page)
+            before = page.evaluate(_SCROLL_POS_JS)
+            page.mouse.wheel(0, random.randint(900, 1600))
+            page.wait_for_timeout(random.uniform(*self.scroll_delay_s) * 1000)
+            if page.evaluate(_SCROLL_POS_JS) <= before:
+                # The wheel landed on something that swallowed it (a video, a fixed panel): page down instead.
+                page.keyboard.press("PageDown")
+                page.wait_for_timeout(random.uniform(1500, 3000))
+                self.stats["page_down"] += 1
+            if page.evaluate(_SCROLL_POS_JS) > before:
+                self.stats["moved"] += 1
+            scrolls += 1
+            self.stats["scrolls"] = scrolls
+            self._check_page(page)
+            drain()
+            harvest_page(page)
+
+    @staticmethod
+    def _save_failure(page, failure_dir: Path | None) -> None:
+        if failure_dir is None:
+            return
+        try:
+            failure_dir.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(failure_dir / "page.png"))
+            (failure_dir / "page.html").write_text(page.content(), encoding="utf-8")
+            (failure_dir / "page-url.txt").write_text(page.url, encoding="utf-8")
+        except Exception:
+            pass  # diagnostics only; never mask the real failure
+
+    def collect(self, cfg: Config, snapshot_dir: Path | None = None, on_done=None, failure_dir: Path | None = None) -> list[Post]:
         """Collect posts. `on_done(context, posts)` runs before the browser closes (media downloads
-        need the signed-in session, and some media links expire within hours)."""
+        need the signed-in session, and some media links expire within hours).
+        `failure_dir`: on a pop-up, login wall or zero posts, save a screenshot and the page there."""
         posts: dict[str, Post] = {}
         pending: list = []  # matching Response objects; bodies are read outside the event handler
         n_saved = 0
@@ -202,34 +244,15 @@ class Collector:
 
         with open_profile(cfg, headless=True) as context:
             page = context.pages[0] if context.pages else context.new_page()
+            block_notifications(context, page)
             page.on("response", on_response)
-            self.open_feed(page)
-            page.wait_for_timeout(random.uniform(3000, 5000))
-            self._check_page(page)
-            drain()
-            harvest_page(page)
-            # Scroll from the middle of the feed: at (0, 0) the wheel lands on fixed sidebars and nothing moves.
-            vp = page.viewport_size or {"width": 1280, "height": 900}
-            page.mouse.move(vp["width"] * 0.5, vp["height"] * 0.6)
-            scrolls = 0
-            self.stats = {"scrolls": 0, "moved": 0, "page_down": 0, "popups_closed": 0}
-            while len(posts) < self.max_posts and scrolls < self.max_scrolls:
-                self._close_popup(page)
-                before = page.evaluate(_SCROLL_POS_JS)
-                page.mouse.wheel(0, random.randint(900, 1600))
-                page.wait_for_timeout(random.uniform(*self.scroll_delay_s) * 1000)
-                if page.evaluate(_SCROLL_POS_JS) <= before:
-                    # The wheel landed on something that swallowed it (a video, a fixed panel): page down instead.
-                    page.keyboard.press("PageDown")
-                    page.wait_for_timeout(random.uniform(1500, 3000))
-                    self.stats["page_down"] += 1
-                if page.evaluate(_SCROLL_POS_JS) > before:
-                    self.stats["moved"] += 1
-                scrolls += 1
-                self.stats["scrolls"] = scrolls
-                self._check_page(page)
-                drain()
-                harvest_page(page)
+            try:
+                self._scroll_feed(page, posts, drain, harvest_page)
+            except (PopupBlocking, LoginNeeded):
+                self._save_failure(page, failure_dir)
+                raise
+            if not posts:
+                self._save_failure(page, failure_dir)
             if snapshot_dir is not None:
                 snapshot_dir.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(snapshot_dir / "end.png"))
@@ -252,7 +275,7 @@ def run_dry(cfg: Config, collector: Collector) -> int:
     snapshot_dir = cfg.logs_dir / "snapshots" / f"{collector.name}-{stamp}"
     started = time.monotonic()
     try:
-        posts = collector.collect(cfg, snapshot_dir=snapshot_dir)
+        posts = collector.collect(cfg, snapshot_dir=snapshot_dir, failure_dir=snapshot_dir)
     except LoginNeeded as e:
         print(f"{collector.name}: LOGIN NEEDED (landed on {e}). Stopped. Run login again as relay.")
         return 3
