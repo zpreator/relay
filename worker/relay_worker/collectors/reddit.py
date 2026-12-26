@@ -125,15 +125,18 @@ class RedditFeed(Collector):
         except (ServerError, TokenUnavailable):
             return {}  # still collect the home feed and r/popular
 
-    @staticmethod
-    def _get(context, url: str):
+    def _get(self, context, url: str, *, auth_check: bool = False):
+        """One listing. A refused listing (e.g. search, which Reddit doesn't serve to cookie sessions as JSON)
+        is skipped; only the sign-in check itself turns a refusal into LOGIN NEEDED."""
         r = context.request.get(url, headers={"Accept": "application/json"}, timeout=30_000,
                                 fail_on_status_code=False, max_redirects=3)
         if r.status == 429:
             raise RateLimited(url.split("?")[0])
-        if r.status in (401, 403) or "/login" in r.url:
+        refused = r.status in (401, 403) or "/login" in r.url
+        if refused and auth_check:
             raise LoginNeeded(r.url.split("?")[0])
-        if not r.ok:
+        if refused or not r.ok:
+            self.skipped.append(f"{url.split('?')[0]} (HTTP {r.status})")
             return None
         try:
             return r.json()
@@ -146,9 +149,9 @@ class RedditFeed(Collector):
         avoid = list(settings.get("topics_avoid") or [])
         plan = self.plan(settings)
         posts: dict[str, Post] = {}
-        self.stats = {}
+        self.skipped: list[str] = []
         with open_profile(cfg, headless=True) as context:
-            me = self._get(context, f"{BASE}/api/me.json?raw_json=1") or {}
+            me = self._get(context, f"{BASE}/api/me.json?raw_json=1", auth_check=True) or {}
             if not (me.get("data") or {}).get("name"):
                 raise LoginNeeded("reddit session (api/me has no user)")
             for n, (url, via) in enumerate(plan, start=1):
