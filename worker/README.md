@@ -27,8 +27,9 @@ C:\relay\venv\Scripts\python.exe -m relay_worker doctor
 | `login` | Opens the worker's own Chromium profile (visible) on the Instagram, X and LinkedIn sign-in pages; waits until you close it. Run as `relay`. | built |
 | `once export-cookies` | Writes the profile's cookies for those sites to `C:\relay\secrets\cookies.txt` (Netscape format, for gallery-dl) and prints a count and signed-in yes/no per site, never values. Run as `relay`. | built |
 | `once <collector> --dry-run` | `instagram`, `x` (Following), `x-foryou`, `linkedin`: read the feed headless, write posts to `C:\relay\logs\dryrun\` and the captured JSON to `logs\snapshots\`; sends nothing. Run as `relay`. | built |
-| `once guard` | Game guard. | step 4 |
-| `run` | The long-running worker loop started by Task Scheduler. | step 7 |
+| `once <collector>` | The same collection, then uploads media, sends the posts to the server and a heartbeat. Run as `relay`. | built |
+| `once guard` | Takes two game-guard readings and prints the decision (games running, GPU %, RUNNING or PAUSED). | built |
+| `run` | The long-running worker: heartbeat every 60 s, game guard every 30 s, collectors on their schedule. Task Scheduler starts it at boot. Logs to `C:\relay\logs\worker.log`. | built |
 
 Config is read from `--config`, then `$RELAY_CONFIG`, then `C:\relay\config.toml`.
 After `pip install -e C:\relay\app\worker`, `relay-worker <command>` works from any folder.
@@ -59,3 +60,37 @@ responses (DMs, inboxes, contact pickers) are never parsed or saved.
 | `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
 | `x` / `x-foryou` | `HomeLatestTimeline` / `HomeTimeline` GraphQL; quoted and reposted tweets stay inside their post | 150 / 100 |
 | `linkedin` | Page markup (`data-view-name` elements): LinkedIn's web app sends no feed JSON. Times come from "8h •" labels, so they are approximate; text behind "…more" may be cut short; post URLs only when the page carries an activity id | 80 |
+
+## The worker loop and the scheduled task
+
+`run` keeps one collector running at a time. Schedules are `[schedule.runs_per_day]` in
+`C:\relay\config.toml` (instagram 2, x 4, x-foryou 3, linkedin 1; 0 turns one off), each run jittered by
+±20 minutes, with 2–5 minutes between runs. Run history and the next due time live in
+`C:\relay\state\collectors.json`.
+
+- **LOGIN NEEDED** or a pop-up: that collector stops until you run `login` again as relay, which
+  makes it due straight away.
+- **Rate limited:** waits at least 6 hours. **Server unreachable:** retries in 30 minutes.
+- **Profile in use** (you have `login` open): retries in 10 minutes.
+
+**Game guard.** A game counts as running when a process named in `[guard] games` runs, or when the GPU
+stays above `gpu_busy_percent` (70%; the median of five samples) on two checks 30 s apart. Ordinary
+desktop use on this PC reaches about 45%. The worker then reports **paused, GAME DETECTED** in the
+heartbeat, and resumes 10 minutes after the last sign of a game. Collectors keep running; they barely
+use the GPU. With the LLM layer on, pausing also stops ranking and unloads the Ollama models.
+
+**Scheduled task.** In an admin PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\relay\app\worker\install-task.ps1
+```
+
+It asks for relay's password (Task Scheduler stores it so the worker runs with nobody signed in), and
+registers **Relay Worker**:
+
+- runs as relay, one minute after boot;
+- is re-checked every 5 minutes, so a crashed worker comes back;
+- runs at below-normal priority with no time limit.
+
+It records what it changed in `C:\relay\logs\changes.md`. To pause the worker, use
+`Disable-ScheduledTask 'Relay Worker'`; to remove it, run `install-task.ps1 -Remove`.

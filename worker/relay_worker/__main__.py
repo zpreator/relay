@@ -12,6 +12,10 @@ from . import __version__, browser, config, cookies, doctor
 def run_once(cfg, args) -> int:
     if args.job == "export-cookies":
         return cookies.export_cookies(cfg)
+    if args.job == "guard":
+        from .guard import run_once
+
+        return run_once(cfg)
     from .collectors import COLLECTORS
 
     if args.job in COLLECTORS:
@@ -27,7 +31,24 @@ def run_once(cfg, args) -> int:
         except WrongUser as e:
             print(f"Can't open the profile: {e}", file=sys.stderr)
             return 1
-    return not_built("4")(cfg, args)
+    print(f"Unknown job '{args.job}'.", file=sys.stderr)
+    return 2
+
+
+def run_login(cfg, _args) -> int:
+    code = browser.login(cfg)
+    from .send import clear_owner_blocks
+
+    cleared = clear_owner_blocks(cfg)
+    if cleared:
+        print("These collectors will run again on the worker's next pass: " + ", ".join(cleared))
+    return code
+
+
+def run_worker(cfg, _args) -> int:
+    from .runner import run
+
+    return run(cfg)
 
 
 def not_built(step: str):
@@ -46,14 +67,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("doctor", help="check this machine is ready").set_defaults(handler=lambda c, a: doctor.run(c))
     sub.add_parser("login", help="open the worker's browser profile to sign in (run as relay)").set_defaults(
-        handler=lambda c, a: browser.login(c)
+        handler=run_login
     )
     once = sub.add_parser("once", help="run one job once")
-    once.add_argument("job", help="export-cookies | instagram | x | x-foryou | linkedin (guard comes in step 4)")
+    once.add_argument("job", help="export-cookies | guard | instagram | x | x-foryou | linkedin")
     once.add_argument("--dry-run", action="store_true",
                       help="collectors: write JSON to logs\\dryrun\\ and send nothing (default: send to the server)")
     once.set_defaults(handler=run_once)
-    sub.add_parser("run", help="run the worker loop").set_defaults(handler=not_built("7"))
+    sub.add_parser("run", help="run the worker loop (Task Scheduler starts this at boot)").set_defaults(
+        handler=run_worker)
 
     args = parser.parse_args(argv)
     try:
