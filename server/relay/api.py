@@ -435,7 +435,7 @@ def _tag_now(item_id: str) -> None:
             row = conn.execute(
                 "SELECT id, source, title, body, excerpt, context, author_name FROM items WHERE id = %s AND topics_at IS NULL",
                 (item_id,)).fetchone()
-            if row:
+            if row and relay_topics._has_text(row):
                 with conn.transaction():
                     relay_topics.tag(conn, [row])
     except Exception:  # noqa: BLE001 - the background tagger will retry it

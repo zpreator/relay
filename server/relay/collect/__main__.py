@@ -75,7 +75,8 @@ def run_job(jid: str) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    for noisy in ("httpx", "anthropic"):  # one line per HTTP request otherwise
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     db.init()
     if len(sys.argv) == 3 and sys.argv[1] == "once":
         run_job(sys.argv[2])
