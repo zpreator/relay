@@ -4,8 +4,10 @@ browser session (context.request shares the profile's cookies). No API key, no p
 Per run, at most MAX_REQUESTS listing requests, at least 2 s apart:
 - /api/me.json first, to check the session is signed in;
 - the home feed (/best.json) and each followed subreddit's hot list, sent as found_via "follow";
-- r/popular and a top-of-the-day search for a few followed topics, sent as discovery.
-Subreddits and topics come from the server's settings page (GET /api/worker/config).
+- r/popular, sent as discovery.
+Subreddits and avoided topics come from the server's settings page (GET /api/worker/config).
+Topic search isn't used: Reddit answers /search.json with HTTP 403 for a signed-in browser session
+(seen on every attempt on 2026-12-26).
 Stickied, NSFW and promoted posts are skipped, and so is anything matching an avoided topic.
 """
 
@@ -17,7 +19,6 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from ..browser import open_profile
 from ..config import Config
@@ -25,7 +26,6 @@ from .base import Collector, LoginNeeded, Post, RateLimited, iso_from_unix
 
 BASE = "https://www.reddit.com"
 MAX_REQUESTS = 40
-TOPICS_PER_RUN = 3
 
 
 def _clean(url: str | None) -> str | None:
@@ -71,11 +71,7 @@ class RedditFeed(Collector):
         subs = [s for s in settings.get("subreddits") or [] if re.fullmatch(r"[A-Za-z0-9_]{2,21}", s)]
         random.shuffle(subs)  # over the cap, a different subset each run
         follow += [(f"{BASE}/r/{s}/hot.json?limit=25&raw_json=1", "follow") for s in subs]
-        topics = list(settings.get("topics_follow") or [])
-        random.shuffle(topics)
         discover = [(f"{BASE}/r/popular.json?limit=25&raw_json=1", "discovery")]
-        discover += [(f"{BASE}/search.json?q={quote(t)}&sort=top&t=day&limit=10&raw_json=1", "discovery")
-                     for t in topics[:TOPICS_PER_RUN]]
         budget = MAX_REQUESTS - 1
         keep = follow[: max(1, budget - len(discover))]
         return keep + discover[: budget - len(keep)]

@@ -60,7 +60,7 @@ responses (DMs, inboxes, contact pickers) are never parsed or saved.
 | `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
 | `x` / `x-foryou` | `HomeLatestTimeline` / `HomeTimeline` GraphQL; quoted and reposted tweets stay inside their post | 150 / 100 |
 | `linkedin` | Page markup (`data-view-name` elements): LinkedIn's web app sends no feed JSON. Times come from "8h •" labels, so they are approximate; text behind "…more" may be cut short; post URLs only when the page carries an activity id | 80 |
-| `reddit` | Reddit's own JSON listings, fetched through the signed-in browser (no scrolling, no API key): home feed and each subreddit from the settings page, plus `r/popular` and a few followed topics as discovery. Skips stickied, NSFW, promoted and avoided-topic posts. At most 40 requests per run, 2 s apart; every 2 hours | 25 per listing |
+| `reddit` | Reddit's own JSON listings, fetched through the signed-in browser (no scrolling, no API key): home feed and each subreddit from the settings page, plus `r/popular` as discovery (Reddit refuses topic search to a browser session). Skips stickied, NSFW, promoted and avoided-topic posts. At most 40 requests per run, 2 s apart; every 2 hours | 25 per listing |
 
 ## The worker loop and the scheduled task
 
