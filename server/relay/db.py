@@ -8,6 +8,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from .lang import detect_for as detect_lang
+
 pool = ConnectionPool(
     os.environ.get("DATABASE_URL", ""),
     min_size=1,
@@ -38,10 +40,10 @@ def utcnow() -> datetime:
 
 _UPSERT = """
 INSERT INTO items (id, collector, source, external_id, kind, tabs, title, body, url,
-                   author_name, author_handle, posted_at, media, metrics, discovery, weight, context)
+                   author_name, author_handle, posted_at, media, metrics, discovery, weight, context, lang)
 VALUES (%(id)s, %(collector)s, %(source)s, %(external_id)s, %(kind)s, %(tabs)s, %(title)s, %(body)s,
         %(url)s, %(author_name)s, %(author_handle)s, %(posted_at)s, %(media)s, %(metrics)s,
-        %(discovery)s, %(weight)s, %(context)s)
+        %(discovery)s, %(weight)s, %(context)s, %(lang)s)
 ON CONFLICT (source, external_id) DO {action}
 RETURNING (xmax = 0) AS inserted
 """
@@ -77,6 +79,7 @@ def upsert_items(conn, collector: str, items: list[dict], update: bool = False) 
                 "discovery": bool(it.get("discovery")),
                 "weight": float(it.get("weight", 1.0)),
                 "context": Jsonb(it["context"]) if it.get("context") else None,
+                "lang": detect_lang(it["source"], it.get("title"), it.get("body")),
             }
             cur.execute(sql, row)
             r = cur.fetchone()

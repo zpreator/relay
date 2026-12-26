@@ -14,8 +14,9 @@ export class Shorts {
         const v = e.target.querySelector('video');
         if (e.isIntersecting && e.intersectionRatio >= 0.7) {
           this.current = e.target;
+          this.window();
           if (v && this.active) { v.muted = this.muted; v.play().catch(() => {}); }
-          this.onSeen?.(e.target.dataset.id);
+          if (!e.target.classList.contains('marker-short')) this.onSeen?.(e.target.dataset.id);
           // keep one page ahead
           const all = this.el.querySelectorAll('.short');
           if (all[all.length - 2] === e.target || all[all.length - 1] === e.target) this.load();
@@ -27,6 +28,26 @@ export class Shorts {
 
     el.addEventListener('click', (e) => this.click(e));
     this.tick = setInterval(() => this.timecode(), 500);
+  }
+
+  /** Only the current clip and the next one hold a video; the rest release theirs.
+   *  Keeping every watched clip loaded is what made scrolling slow down after a few. */
+  window() {
+    const all = [...this.el.querySelectorAll('.short')];
+    const at = all.indexOf(this.current);
+    all.forEach((s, i) => {
+      const v = s.querySelector('video');
+      if (!v) return;
+      const near = i === at || i === at + 1;
+      if (near && !v.getAttribute('src')) {
+        v.preload = i === at ? 'auto' : 'metadata';
+        v.src = v.dataset.src;
+      } else if (!near && v.getAttribute('src')) {
+        v.pause();
+        v.removeAttribute('src');
+        v.load(); // drops the decoded frames and buffered data
+      }
+    });
   }
 
   reset() {
@@ -43,6 +64,7 @@ export class Shorts {
     this.active = true;
     if (!this.items.length) await this.load();
     if (focusId) await this.focus(focusId);
+    if (this.current) this.window();
     this.current?.querySelector('video')?.play().catch(() => {});
   }
 
@@ -63,7 +85,7 @@ export class Shorts {
         this.cursor = r.next_cursor;
         this.done = !r.next_cursor;
         if (this.done && this.items.length) {
-          this.el.insertAdjacentHTML('beforeend', '<article class="short eot-short"><div class="eot" style="padding-top:35vh"><b>END OF TRANSMISSION</b>NO NEW SHORTS · NEXT SWEEP SOON</div></article>');
+          this.el.insertAdjacentHTML('beforeend', '<article class="short eot-short"><div class="eot" style="padding-top:35vh"><b>END OF TRANSMISSION</b>THAT\'S EVERY SHORT FROM THE LAST 60 DAYS</div></article>');
         }
       } catch {
         this.toast('SHORTS UPLINK LOST');

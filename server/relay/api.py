@@ -52,9 +52,40 @@ WHERE %(tab)s = ANY(tabs)
        OR (kind = 'score' AND COALESCE(metrics->'board'->>'status', '') <> 'final'))
   AND (author_handle IS NULL OR author_handle NOT IN (SELECT handle FROM mutes))
   AND COALESCE((llm->>'slop')::boolean, false) = false
+  AND COALESCE(lang, 'und') IN ('en', 'und')
 ORDER BY posted_at DESC
 LIMIT 1500
 """
+
+# Shorts: newest first. Unwatched shorts that arrived since your last session come first, then a
+# "caught up" marker, then everything else (already watched, or older), still newest first.
+CAUGHT_UP = "caught-up"
+_SHORTS = """
+SELECT i.id, i.posted_at, s.seen_at
+FROM items i LEFT JOIN seen s ON s.item_id = i.id
+WHERE i.kind = 'short' AND 'shorts' = ANY(i.tabs)
+  AND i.posted_at > %(since)s AND i.posted_at <= %(as_of)s + interval '1 hour'
+  AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
+  AND (i.author_handle IS NULL OR i.author_handle NOT IN (SELECT handle FROM mutes))
+  AND COALESCE(i.lang, 'und') IN ('en', 'und')
+ORDER BY i.posted_at DESC
+LIMIT 4000
+"""
+_LAST_SHORTS_SESSION = """
+SELECT max(s.seen_at) AS t FROM seen s JOIN items i ON i.id = s.item_id
+WHERE i.kind = 'short' AND s.seen_at < %(cut)s
+"""
+
+
+def _shorts_order(conn, as_of: datetime) -> list[str]:
+    cut = as_of - timedelta(minutes=30)  # anything watched after this is this session
+    rows = conn.execute(_SHORTS, {"as_of": as_of, "since": as_of - timedelta(days=60)}).fetchall()
+    last = conn.execute(_LAST_SHORTS_SESSION, {"cut": cut}).fetchone()["t"]
+    new, rest = [], []
+    for r in rows:
+        unwatched = r["seen_at"] is None or r["seen_at"] >= cut
+        (new if unwatched and (last is None or r["posted_at"] > last) else rest).append(r["id"])
+    return new + [CAUGHT_UP] + rest
 
 
 def _ranked(tab: str, as_of: datetime) -> list[str]:
@@ -64,8 +95,11 @@ def _ranked(tab: str, as_of: datetime) -> list[str]:
         if hit:
             return hit[1]
     with db.pool.connection() as conn:
-        rows = conn.execute(_CANDIDATES, {"tab": tab, "as_of": as_of, "since": as_of - WINDOW[tab]}).fetchall()
-    ids = rank(rows, tab, as_of)
+        if tab == "shorts":
+            ids = _shorts_order(conn, as_of)
+        else:
+            rows = conn.execute(_CANDIDATES, {"tab": tab, "as_of": as_of, "since": as_of - WINDOW[tab]}).fetchall()
+            ids = rank(rows, tab, as_of)
     with _rank_lock:
         _rank_cache[key] = (time.time(), ids)
         if len(_rank_cache) > 64:
@@ -138,10 +172,13 @@ def feed(
                 rows[r["id"]] = r
     nxt = offset + limit
     link_context(list(rows.values()))
-    return {
-        "items": [to_api(rows[i]) for i in page if i in rows],
-        "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None,
-    }
+    out = []
+    for i in page:
+        if i == CAUGHT_UP:
+            out.append({"id": CAUGHT_UP, "kind": "marker", "marker": "caught_up", "new_count": ids.index(CAUGHT_UP)})
+        elif i in rows:
+            out.append(to_api(rows[i]))
+    return {"items": out, "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None}
 
 
 def link_context(rows: list[dict]) -> None:
@@ -405,7 +442,7 @@ class WAuthor(BaseModel):
 
 class WContext(BaseModel):
     """The post a reply answers, or the post a quote embeds."""
-    kind: Literal["reply_to", "quote"]
+    kind: Literal["reply_to", "quote", "repost"]
     external_id: str | None = Field(default=None, max_length=500)
     url: str | None = Field(default=None, max_length=2000)
     author: WAuthor = WAuthor()

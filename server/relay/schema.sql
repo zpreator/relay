@@ -74,3 +74,7 @@ ALTER TABLE items ADD COLUMN IF NOT EXISTS excerpt    text;         -- page desc
 ALTER TABLE items ADD COLUMN IF NOT EXISTS article_at timestamptz;  -- when extraction was attempted
 ALTER TABLE items ADD COLUMN IF NOT EXISTS context    jsonb;        -- [{kind: reply_to|quote, ...}]
 CREATE INDEX IF NOT EXISTS items_article_todo ON items (fetched_at DESC) WHERE article_at IS NULL AND url IS NOT NULL;
+
+-- 2026-12-26: language tag for the English-only filter (see relay/lang.py)
+ALTER TABLE items ADD COLUMN IF NOT EXISTS lang text;
+CREATE INDEX IF NOT EXISTS items_lang_todo ON items (fetched_at DESC) WHERE lang IS NULL;

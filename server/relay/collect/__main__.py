@@ -8,7 +8,7 @@ from datetime import timedelta
 import yaml
 
 from .. import db
-from . import articles, cachecow, espn, hn, rss
+from . import articles, cachecow, espn, hn, langtag, rss
 
 log = logging.getLogger("relay.collect")
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sources.yml"
@@ -21,6 +21,7 @@ JOBS = {
     "espn": ("SPORTS NEWS", 300, espn.run),
     "scores": ("LIVE SCORES", 60, espn.run_scores),
     "articles": ("ARTICLE READER", 300, articles.run),
+    "langtag": ("LANGUAGE FILTER", 120, langtag.run),
 }
 
 
@@ -29,11 +30,15 @@ def load_cfg() -> dict:
 
 
 def record(conn, jid: str, state: str, note: str | None, every: int) -> None:
-    if jid == "articles":  # creates no items; count articles read instead
-        q = "SELECT count(*) AS n FROM items WHERE article_at > now() - interval '24 hours' AND (article IS NOT NULL OR excerpt IS NOT NULL) AND %s = %s"
+    # Jobs that create no items report what they did instead.
+    if jid == "langtag":  # posts hidden as non-English
+        q, args = "SELECT count(*) AS n FROM items WHERE lang NOT IN ('en', 'und') AND fetched_at > now() - interval '24 hours'", ()
+    elif jid == "articles":  # articles read
+        q, args = ("SELECT count(*) AS n FROM items WHERE article_at > now() - interval '24 hours' "
+                   "AND (article IS NOT NULL OR excerpt IS NOT NULL)"), ()
     else:
-        q = "SELECT count(*) AS n FROM items WHERE collector = %s AND fetched_at > now() - interval '24 hours'"
-    n = conn.execute(q, (jid,) if jid != "articles" else (1, 1)).fetchone()["n"]
+        q, args = "SELECT count(*) AS n FROM items WHERE collector = %s AND fetched_at > now() - interval '24 hours'", (jid,)
+    n = conn.execute(q, args).fetchone()["n"]
     now = db.utcnow()
     conn.execute(
         """INSERT INTO collectors (id, name, node, last_run, next_run, state, note, items_24h)

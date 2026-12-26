@@ -1,5 +1,5 @@
 // Item -> HTML. Every string from the API goes through esc()/safeUrl()/safeSrc().
-import { esc, safeUrl, safeSrc, host, ago, compact, paras } from './util.js';
+import { esc, safeUrl, safeSrc, host, ago, compact, paras, radarSvg } from './util.js';
 
 const SRC = {
   x: 'X', instagram: 'IG', reddit: 'REDDIT', linkedin: 'LINKEDIN', bluesky: 'BSKY', hn: 'HN',
@@ -62,20 +62,26 @@ function actions(item, { mute = true } = {}) {
   </div>`;
 }
 
-/** Reply/quote context: the post this one answers or embeds. Opens in Relay when we have it. */
+/** Reply/quote/repost context: the post this one answers, embeds or re-shares.
+ *  The header opens it in Relay when we have it, otherwise on the original site. */
 function context(item, kind) {
   return (item.context || []).filter((c) => c.kind === kind).map((c) => {
-    const lbl = kind === 'quote' ? 'QUOTING' : 'REPLYING TO';
     const h = c.author?.handle ? `@${String(c.author.handle).replace(/^@/, '')}` : (c.author?.name || '');
     const attrs = c.item_id
       ? `href="#" data-detail-id="${esc(c.item_id)}"`
       : c.url ? `href="${esc(safeUrl(c.url))}" target="_blank" rel="noopener noreferrer"` : '';
-    const img = (c.media || []).find((m) => m.type === 'image' && safeSrc(m.url));
-    return `<a class="ctx ctx-${kind}" ${attrs}>
-      <span class="ctx-lbl">↳ ${lbl} ${esc(h)}${c.item_id ? '' : ' ↗'}</span>
-      ${c.text ? `<span class="ctx-text">${esc(c.text)}</span>` : '<span class="ctx-text dim">Original post not captured. Open it on the site.</span>'}
-      ${img ? `<img src="${esc(safeSrc(img.url))}" alt="" loading="lazy">` : ''}
-    </a>`;
+    if (kind === 'repost') {
+      return `<div class="ctx ctx-repost"><a class="ctx-lbl" ${attrs}>↻ REPOSTED BY ${esc(h)}</a></div>`;
+    }
+    const lbl = kind === 'quote' ? 'QUOTING' : 'REPLYING TO';
+    const body = c.text
+      ? `<span class="ctx-text">${esc(c.text)}</span>`
+      : (c.media?.length ? '' : '<span class="ctx-text dim">Original post not captured. Open it on the site.</span>');
+    return `<div class="ctx ctx-${kind}">
+      <a class="ctx-lbl" ${attrs}>↳ ${lbl} ${esc(h)}${c.item_id ? ' ›' : ' ↗'}</a>
+      ${body}
+      ${c.media?.length ? media({ media: c.media }) : ''}
+    </div>`;
   }).join('');
 }
 
@@ -85,7 +91,7 @@ function body(item) {
     h += `<h3 class="title"><a href="#" data-detail>${esc(item.title)}</a></h3>`;
     if (item.url && item.source !== 'reddit') h += `<div class="domain">${esc(host(item.url))}</div>`;
   }
-  h += context(item, 'reply_to');
+  h += context(item, 'repost') + context(item, 'reply_to');
   const text = item.text || '';
   const sum = item.llm?.summary;
   if (sum && text.length > 420) {
@@ -178,13 +184,20 @@ export function renderStrip(shorts) {
 }
 
 export function renderShort(item) {
+  if (item.kind === 'marker') {
+    const n = Number(item.new_count) || 0;
+    return `<article class="short marker-short" data-id="${esc(item.id)}"><div class="eot" style="padding-top:28vh">
+      ${radarSvg()}<b>YOU'RE CAUGHT UP</b>
+      ${n ? `${n} NEW SINCE YOUR LAST SESSION` : 'NOTHING NEW SINCE YOUR LAST SESSION'}<br>
+      <span class="dim">KEEP SCROLLING FOR SHORTS YOU'VE ALREADY SEEN ▼</span></div></article>`;
+  }
   const m = item.media?.[0] || {};
   const video = m.type === 'video' && safeSrc(m.url);
   const poster = safeSrc(m.poster || (m.type === 'image' ? m.url : ''));
   return `<article class="short" data-id="${esc(item.id)}" data-author="${esc(item.author?.handle || '')}">
     <div class="short-media${video ? '' : ' nosignal'}">
       ${video
-        ? `<video src="${esc(video)}${poster ? '' : '#t=0.1'}" ${poster ? `poster="${esc(poster)}"` : ''} muted playsinline loop preload="${poster ? 'none' : 'metadata'}"></video>`
+        ? `<video data-src="${esc(video)}${poster ? '' : '#t=0.1'}" ${poster ? `poster="${esc(poster)}"` : ''} muted playsinline loop preload="none"></video>`
         : poster ? `<img src="${esc(poster)}" alt="">` : ''}
     </div>
     <div class="short-frame"><span class="rec">● REC</span><span class="tc">00:00:00</span></div>
@@ -230,7 +243,7 @@ export function renderDetail(item) {
     core = card(item, 'post detail-card',
       meta(item) +
       (item.title ? `<h3 class="title">${esc(item.title)}</h3>${item.url ? `<div class="domain">${esc(host(item.url))}</div>` : ''}` : '') +
-      context(item, 'reply_to') + sum +
+      context(item, 'repost') + context(item, 'reply_to') + sum +
       (item.text ? `<div class="text">${paras(item.text)}</div>` : '') +
       context(item, 'quote') +
       media(item, { trueColor: true }) + metrics(item) + why(item) +
