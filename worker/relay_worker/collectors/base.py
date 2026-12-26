@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from ..browser import open_profile
+from ..browser import block_notifications, open_profile
 from ..config import Config
 
 # Page URLs that mean the session is gone. Checked after the feed loads and after every scroll.
@@ -241,6 +241,7 @@ class Collector:
 
         with open_profile(cfg, headless=True) as context:
             page = context.pages[0] if context.pages else context.new_page()
+            block_notifications(context, page)
             page.on("response", on_response)
             try:
                 self._scroll_feed(page, posts, drain, harvest_page)

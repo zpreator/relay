@@ -27,6 +27,23 @@ _IGNORE_DEFAULT_ARGS = ["--enable-automation"]
 
 PROFILE_USER = "relay"
 
+# Origins whose notification permission the worker's browser sets to "blocked".
+_NOTIFY_ORIGINS = ("https://www.instagram.com", "https://x.com", "https://www.linkedin.com")
+
+
+def block_notifications(context, page) -> None:
+    """Set this browser's notification permission for the sites to "blocked", as if chosen in Chrome's
+    site settings. Instagram asks "Turn on Notifications?" on every visit while the browser hasn't
+    decided, and collectors never click, so the question would block the feed. Nothing is sent to the site."""
+    try:
+        cdp = context.new_cdp_session(page)
+        for origin in _NOTIFY_ORIGINS:
+            cdp.send("Browser.setPermission",
+                     {"permission": {"name": "notifications"}, "setting": "denied", "origin": origin})
+        cdp.detach()
+    except Exception:
+        pass  # best effort; a pop-up that still shows is reported as PopupBlocking
+
 
 class ProfileBusy(Exception):
     """The profile is already open in another Chromium (only one session at a time)."""
