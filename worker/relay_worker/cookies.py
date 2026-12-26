@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .browser import SITES, ProfileBusy, WrongUser, open_profile
+from .browser import SITES, ProfileBusy, WrongUser, open_profile, session_cookie_names
 from .config import Config
 
 
@@ -81,7 +81,7 @@ def export_cookies(cfg: Config) -> int:
     signed_out = []
     for name, site in SITES.items():
         mine = [c for c in kept if _site_of(c["domain"]) == name]
-        signed_in = any(c["name"] == site["session_cookie"] for c in mine)
+        signed_in = any(c["name"] in session_cookie_names(site) for c in mine)
         if not signed_in:
             signed_out.append(name)
         print(f"  {name:<10} {len(mine):>3} cookies   signed in: {'yes' if signed_in else 'NO'}")
