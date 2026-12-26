@@ -73,6 +73,9 @@ class Post:
     metrics: dict[str, int] = field(default_factory=dict)
     found_via: str = "unknown"  # follow | discovery | unknown
     title: str | None = None
+    # Posts this one answers, quotes or reposts: [{kind: reply_to|quote|repost, external_id, url,
+    # author, text, posted_at, media}] with media as source URLs (uploaded like the post's own).
+    context: list[dict[str, Any]] = field(default_factory=list)
 
 
 def iso_from_unix(ts: float | int | None) -> str | None:

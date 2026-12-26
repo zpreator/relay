@@ -134,8 +134,25 @@ class MediaUploader:
         return server_url
 
     def post_media(self, context, post: Post) -> list[dict]:
+        return self.media_list(context, post.media)
+
+    def context_entries(self, context, post: Post) -> list[dict]:
+        """Reply/quote/repost context with its media uploaded the same way as the post's own."""
         out = []
-        for m in post.media:
+        for c in post.context[:3]:
+            author = c.get("author") or {}
+            out.append({
+                "kind": c["kind"], "external_id": c.get("external_id"), "url": c.get("url"),
+                "author": {"name": author.get("name"), "handle": author.get("handle")},
+                "text": (c.get("text") or None) and c["text"][:5000],
+                "posted_at": c.get("posted_at"),
+                "media": self.media_list(context, c.get("media") or [])[:4],
+            })
+        return out
+
+    def media_list(self, context, media: list[dict]) -> list[dict]:
+        out = []
+        for m in media:
             poster = self._one(context, m.get("poster"), "image") if m.get("poster") else None
             if m.get("type") == "video":
                 video = self._one(context, m.get("url"), "video")
@@ -150,7 +167,7 @@ class MediaUploader:
         return out[:20]
 
 
-def to_ingest(post: Post, media: list[dict]) -> dict:
+def to_ingest(post: Post, media: list[dict], context: list[dict] | None = None) -> dict:
     return {
         "external_id": post.external_id,
         "url": post.url,
@@ -163,6 +180,7 @@ def to_ingest(post: Post, media: list[dict]) -> dict:
         "found_via": "feed" if post.found_via == "discovery" else "follow",
         "kind": "post",
         "tabs": [],  # tabs are assigned by ranking; until the LLM layer exists, posts land in MIX
+        "context": context or [],
     }
 
 
@@ -189,7 +207,7 @@ def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResul
 
     def on_done(context, posts: list[Post]) -> None:
         for p in posts:
-            items.append(to_ingest(p, uploader.post_media(context, p)))
+            items.append(to_ingest(p, uploader.post_media(context, p), uploader.context_entries(context, p)))
 
     started = time.monotonic()
     state, note, code = "ok", None, 0
