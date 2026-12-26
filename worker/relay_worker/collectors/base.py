@@ -301,6 +301,8 @@ def run_dry(cfg: Config, collector: Collector) -> int:
     if st:
         print(f"  scrolls {st['scrolls']}, page moved on {st['moved']}, needed Page Down {st['page_down']}, "
               f"pop-ups closed {st['popups_closed']}")
+    for s in getattr(collector, "skipped", None) or []:
+        print(f"  skipped {s}")
     for p in posts[:3]:
         who = p.author.get("handle") or p.author.get("name") or "?"
         snippet = (p.text or "").replace("\n", " ")[:60]
