@@ -24,7 +24,7 @@ C:\relay\venv\Scripts\python.exe -m relay_worker doctor
 | Command | What it does | Status |
 | --- | --- | --- |
 | `doctor` | Checks Python, packages, Chromium, config, GPU, folders, token file and server. Changes nothing, prints no secrets. | built |
-| `login` | Opens the worker's own Chromium profile (visible) on the Instagram, X and LinkedIn sign-in pages; waits until you close it. Run as `relay`. | built |
+| `login` | Opens the worker's own Chromium profile (visible) on the Instagram, X, LinkedIn, Reddit and Strava sign-in pages; waits until you close it. Run as `relay`. | built |
 | `once export-cookies` | Writes the profile's cookies for those sites to `C:\relay\secrets\cookies.txt` (Netscape format, for gallery-dl) and prints a count and signed-in yes/no per site, never values. Run as `relay`. | built |
 | `once <collector> --dry-run` | `instagram`, `x` (Following), `x-foryou`, `linkedin`: read the feed headless, write posts to `C:\relay\logs\dryrun\` and the captured JSON to `logs\snapshots\`; sends nothing. Run as `relay`. | built |
 | `once <collector>` | The same collection, then uploads media, sends the posts to the server and a heartbeat. Run as `relay`. | built |

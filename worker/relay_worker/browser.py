@@ -18,7 +18,42 @@ SITES: dict[str, dict[str, object]] = {
     "instagram": {"login_url": "https://www.instagram.com/accounts/login/", "domains": ("instagram.com",), "session_cookie": "sessionid"},
     "x": {"login_url": "https://x.com/i/flow/login", "domains": ("x.com", "twitter.com"), "session_cookie": "auth_token"},
     "linkedin": {"login_url": "https://www.linkedin.com/login", "domains": ("linkedin.com",), "session_cookie": "li_at"},
+    "reddit": {"login_url": "https://www.reddit.com/login/", "domains": ("reddit.com",), "session_cookie": "reddit_session"},
+    # Strava signs in with a session-only cookie, which the browser drops when it closes; `keep_session`
+    # makes login re-save it with an expiry. Either its remember-me cookie or the session cookie counts.
+    "strava": {"login_url": "https://www.strava.com/login", "domains": ("strava.com",),
+               "session_cookie": ("strava_remember_id", "_strava4_session"), "keep_session": True},
 }
+KEEP_SESSION_DAYS = 30
+
+
+def session_cookie_names(site: dict) -> tuple[str, ...]:
+    names = site["session_cookie"]
+    return (names,) if isinstance(names, str) else tuple(names)
+
+
+def _keep_sessions(context, done: set) -> None:
+    """Re-save the session-only cookies of `keep_session` sites with an expiry, so they survive the
+    browser closing. Only the expiry changes; the cookie stays the site's own, in this profile."""
+    import time
+
+    roots = [d for s in SITES.values() if s.get("keep_session") for d in s["domains"]]
+    fresh = []
+    for c in context.cookies():
+        dom = c["domain"].lstrip(".")
+        if c.get("expires", -1) not in (-1, None) and c["expires"] > 0:
+            continue  # already persistent
+        if not any(dom == r or dom.endswith("." + r) for r in roots):
+            continue
+        key = (c["name"], c["domain"], c["path"], c["value"])
+        if key in done:
+            continue
+        done.add(key)
+        fresh.append({k: c[k] for k in ("name", "value", "domain", "path", "httpOnly", "secure", "sameSite") if k in c}
+                     | {"expires": time.time() + KEEP_SESSION_DAYS * 86400})
+    if fresh:
+        context.add_cookies(fresh)
+SITE_NAMES = {"instagram": "Instagram", "x": "X", "linkedin": "LinkedIn", "reddit": "Reddit", "strava": "Strava"}
 
 # Keeps the sites' sign-in pages from showing the "controlled by automated software" state.
 _LAUNCH_ARGS = ["--disable-blink-features=AutomationControlled"]
@@ -28,7 +63,8 @@ _IGNORE_DEFAULT_ARGS = ["--enable-automation"]
 PROFILE_USER = "relay"
 
 # Origins whose notification permission the worker's browser sets to "blocked".
-_NOTIFY_ORIGINS = ("https://www.instagram.com", "https://x.com", "https://www.linkedin.com")
+_NOTIFY_ORIGINS = ("https://www.instagram.com", "https://x.com", "https://www.linkedin.com",
+                   "https://www.reddit.com", "https://www.strava.com")
 
 
 def block_notifications(context, page) -> None:
@@ -108,10 +144,23 @@ def login(cfg: Config) -> int:
             for i, site in enumerate(SITES.values()):
                 page = first if i == 0 else context.new_page()
                 page.goto(str(site["login_url"]))
-            print("Sign in to Instagram, X and LinkedIn in the browser window (one tab each),")
-            print("finish any 2FA, dismiss any pop-ups (e.g. Instagram's notifications prompt: Not Now),")
-            print("then close the browser window.")
-            context.wait_for_event("close", timeout=0)
+            block_notifications(context, first)
+            names = [SITE_NAMES.get(n, n) for n in SITES]
+            print(f"Sign in to {', '.join(names[:-1])} and {names[-1]} in the browser window (one tab each;")
+            print("tabs already signed in show their feed). Finish any 2FA, keep \"remember me\" ticked,")
+            print("dismiss any pop-ups, then close the browser window.")
+            # Wait for the window to close, re-saving session-only cookies (see keep_session) as they appear.
+            import time
+
+            from playwright.sync_api import Error as PwError
+
+            done: set = set()
+            while True:
+                try:
+                    _keep_sessions(context, done)
+                except PwError:
+                    break  # the browser was closed
+                time.sleep(2)
     except ProfileBusy as e:
         print(f"Can't open the profile: {e}. Close it and try again.")
         return 1
