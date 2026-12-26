@@ -1,6 +1,7 @@
 import { api, MOCK } from './api.js';
 import { renderItem, renderStrip, srcLabel, renderDetail, renderComments } from './render.js';
 import { Shorts } from './shorts.js';
+import { SettingsPage } from './settings.js';
 import { esc, ago, hhmm, store, radarSvg } from './util.js';
 
 const TABS = [
@@ -26,7 +27,7 @@ const settings = {
 function applySettings() {
   Object.assign(root.dataset, settings);
   document.querySelector('meta[name="theme-color"]').content = settings.theme === 'amber' ? '#070402' : '#030603';
-  document.querySelectorAll('.seg').forEach((seg) => {
+  document.querySelectorAll('.seg[data-set]').forEach((seg) => {
     seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(settings[seg.dataset.set] === b.dataset.v)));
   });
 }
@@ -123,21 +124,31 @@ $('#tabs').addEventListener('click', (e) => {
   if (b) go(b.dataset.tab);
 });
 
-// Hash routes: #<tab> or #<tab>/item/<id> (detail view over that tab).
+// Hash routes: #<tab>, #<tab>/item/<id> (detail over that tab), #<tab>/settings (settings over that tab).
 const parseHash = () => {
   const [t, kind, id] = location.hash.slice(1).split('/');
-  return { tab: TABS.some((x) => x.id === t) ? t : 'mixed', item: kind === 'item' && id ? decodeURIComponent(id) : null };
+  return { tab: TABS.some((x) => x.id === t) ? t : 'mixed', item: kind === 'item' && id ? decodeURIComponent(id) : null,
+           settings: kind === 'settings' };
 };
 const currentTab = () => parseHash().tab;
 let shownTab = null;
 function route() {
-  const { tab, item } = parseHash();
+  const { tab, item, settings: wantSettings } = parseHash();
   if (tab !== shownTab) show(tab);
   if (item) openDetail(item);
   else closeDetail();
+  if (wantSettings) openSettings();
+  else closeSettings();
+}
+let pushedOverlay = false;
+/** Back from details or settings: use history when we pushed the overlay, else go to the tab. */
+function closeOverlay() {
+  if ((pushedOverlay || pushedDetail) && history.length > 1) history.back();
+  else location.hash = currentTab();
+  pushedOverlay = false;
 }
 function go(tab) {
-  if (currentTab() === tab && !parseHash().item) {
+  if (currentTab() === tab && !parseHash().item && !parseHash().settings) {
     if (tab === 'shorts') shortsEl.scrollTo({ top: 0, behavior: 'smooth' });
     else window.scrollTo({ top: 0, behavior: 'smooth' });
   } else {
@@ -371,6 +382,15 @@ function closeDetail() {
 
 detailEl.addEventListener('click', (e) => {
   if (e.target.closest('[data-close-detail]')) { closeDetailView(); return; }
+  const ts = e.target.closest('[data-tstate]');
+  if (ts) {
+    const row = ts.closest('[data-topic]');
+    row.querySelectorAll('[data-tstate]').forEach((b) => b.setAttribute('aria-pressed', String(b === ts)));
+    api.topicState(Number(row.dataset.topic), ts.dataset.tstate)
+      .then(() => toast(ts.dataset.tstate === 'follow' ? 'LOOKING FOR THIS TOPIC' : ts.dataset.tstate === 'avoid' ? 'TOPIC AVOIDED · HIDDEN ON NEXT REFRESH' : 'TOPIC RESET'))
+      .catch(() => toast('NOT SAVED'));
+    return;
+  }
   const img = e.target.closest('.img');
   if (img) { img.classList.toggle('true'); return; }
   if (detailClick(e)) return;
@@ -428,7 +448,7 @@ const PTR_AT = 64;
 let ptrStart = null;
 let ptrPull = 0;
 let ptrBusy = false;
-const canPull = () => !ptrBusy && !detailFor && currentTab() !== 'shorts' && window.scrollY <= 0
+const canPull = () => !ptrBusy && !detailFor && !settingsOpen && currentTab() !== 'shorts' && window.scrollY <= 0
   && !document.querySelector('dialog[open]') && $('#boot').hidden;
 function setPull(px, mode = '') {
   ptr.style.height = `${px}px`;
@@ -509,20 +529,60 @@ function renderStatus() {
 
 /* ---------------- dialogs ---------------- */
 $('#uplinkBtn').addEventListener('click', () => $('#statusDlg').showModal());
-$('#settingsBtn').addEventListener('click', () => $('#settingsDlg').showModal());
+$('#settingsBtn').addEventListener('click', () => { pushedOverlay = true; location.hash = `${currentTab()}/settings`; });
 document.querySelectorAll('dialog').forEach((d) => {
   d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
 });
-document.querySelectorAll('.seg').forEach((seg) => seg.addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  settings[seg.dataset.set] = b.dataset.v;
-  store.set(seg.dataset.set, b.dataset.v);
-  applySettings();
-}));
-$('#replayBoot').addEventListener('click', () => { $('#settingsDlg').close(); boot(true); });
-$('#dataMode').textContent = MOCK ? 'DATA SOURCE: SIMULATION (MOCK)' : 'DATA SOURCE: LIVE API';
 $('#sim').hidden = !MOCK;
+
+/* ---------------- settings page ---------------- */
+// Display options (this device only) sit at the bottom of the settings page.
+const display = {
+  html: () => `
+    <div class="set-row"><span>PHOSPHOR</span>
+      <div class="seg" data-set="theme"><button data-v="green">GREEN</button><button data-v="amber">AMBER</button></div></div>
+    <div class="set-row"><span>CRT EFFECTS</span>
+      <div class="seg" data-set="fx"><button data-v="on">ON</button><button data-v="off">OFF</button></div></div>
+    <div class="set-row"><span>TINT IMAGES</span>
+      <div class="seg" data-set="phosphor"><button data-v="on">ON</button><button data-v="off">OFF</button></div></div>
+    <div class="set-row"><span>BOOT SEQUENCE</span><button class="btn" data-replay-boot>REPLAY</button></div>
+    <p class="dim small">${MOCK ? 'DATA SOURCE: SIMULATION (MOCK)' : 'DATA SOURCE: LIVE API'}</p>
+    <p class="dim small">KEYS: J/K NEXT/PREV · R REFRESH · 1–6 CHANNELS · ESC CLOSE</p>`,
+  bind(rootEl) {
+    rootEl.querySelectorAll('.seg[data-set]').forEach((seg) => seg.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      settings[seg.dataset.set] = b.dataset.v;
+      store.set(seg.dataset.set, b.dataset.v);
+      applySettings();
+    }));
+    rootEl.querySelector('[data-replay-boot]')?.addEventListener('click', () => boot(true));
+    applySettings();
+  },
+};
+const settingsEl = $('#settingsPage');
+const settingsPage = new SettingsPage(settingsEl, { api, toast, display });
+let settingsOpen = false;
+function openSettings() {
+  if (settingsOpen) return;
+  settingsOpen = true;
+  document.body.classList.add('detail-open');
+  if (currentTab() === 'shorts') shorts.deactivate();
+  settingsEl.hidden = false;
+  settingsEl.scrollTop = 0;
+  settingsPage.show();
+}
+function closeSettings() {
+  if (!settingsOpen) return;
+  settingsOpen = false;
+  settingsEl.hidden = true;
+  settingsEl.innerHTML = '';
+  if (!detailFor) document.body.classList.remove('detail-open');
+  if (currentTab() === 'shorts' && !detailFor) shorts.activate();
+}
+settingsEl.addEventListener('click', (e) => {
+  if (e.target.closest('[data-close-settings]')) closeOverlay();
+});
 
 /* ---------------- clock ---------------- */
 const tickClock = () => { $('#clock').textContent = hhmm(); };
@@ -532,7 +592,7 @@ setInterval(tickClock, 15000);
 /* ---------------- keyboard ---------------- */
 document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (detailFor) { if (e.key === 'Escape') closeDetailView(); return; }
+  if (detailFor || settingsOpen) { if (e.key === 'Escape') closeOverlay(); return; }
   const k = e.key.toLowerCase();
   if (/^[1-6]$/.test(k)) { go(TABS[+k - 1].id); return; }
   if (k === 'r') { refresh(); return; }

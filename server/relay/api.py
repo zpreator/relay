@@ -22,8 +22,10 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from . import db
+from . import settings as relay_settings
+from . import topics as relay_topics
 from .collect import espn
-from .rank import TABS, WINDOW, rank
+from .rank import TABS, WINDOW, person_key, rank
 
 app = FastAPI(title="Relay", docs_url=None, redoc_url=None)
 MEDIA_DIR = pathlib.Path(os.environ.get("MEDIA_DIR", "/data/media"))
@@ -42,9 +44,16 @@ _rank_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _rank_lock = threading.Lock()
 
 _CANDIDATES = """
-SELECT id, source, kind, author_handle, author_name, posted_at, weight, metrics, llm
+SELECT id, source, kind, author_handle, author_name, posted_at, weight, metrics, llm, discovery,
+       (SELECT array_agg(t.state) FROM item_topics it JOIN topics t ON t.id = it.topic_id
+        WHERE it.item_id = i.id) AS tstates
 FROM items i
-WHERE %(tab)s = ANY(tabs)
+WHERE (%(tab)s = ANY(tabs)
+       OR (%(tab)s = 'personal' AND (source || ':' || lower(ltrim(coalesce(author_handle, ''), '@')) = ANY(%(people)s)
+                                     OR source || ':' || lower(coalesce(author_name, '')) = ANY(%(people)s))))
+  AND NOT EXISTS (SELECT 1 FROM item_topics it JOIN topics t ON t.id = it.topic_id
+                  WHERE it.item_id = i.id AND t.state = 'avoid')
+  AND (%(tab)s <> 'mixed' OR coalesce((%(mix)s::jsonb ->> source)::float, 1) > 0)
   AND posted_at > %(since)s AND posted_at <= %(as_of)s + interval '1 hour'
   AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
   AND (NOT EXISTS (SELECT 1 FROM seen s WHERE s.item_id = i.id AND s.seen_at < %(as_of)s - interval '30 minutes')
@@ -98,8 +107,12 @@ def _ranked(tab: str, as_of: datetime) -> list[str]:
         if tab == "shorts":
             ids = _shorts_order(conn, as_of)
         else:
-            rows = conn.execute(_CANDIDATES, {"tab": tab, "as_of": as_of, "since": as_of - WINDOW[tab]}).fetchall()
-            ids = rank(rows, tab, as_of)
+            prefs = relay_settings.load(conn)
+            people = sorted({person_key(src, h) for src, hs in (prefs.get("people") or {}).items() for h in hs or []})
+            prefs["people_keys"] = set(people)
+            rows = conn.execute(_CANDIDATES, {"tab": tab, "as_of": as_of, "since": as_of - WINDOW[tab],
+                                              "people": people, "mix": Jsonb(prefs.get("mix") or {})}).fetchall()
+            ids = rank(rows, tab, as_of, prefs)
     with _rank_lock:
         _rank_cache[key] = (time.time(), ids)
         if len(_rank_cache) > 64:
@@ -140,12 +153,16 @@ def to_api(r: dict) -> dict:
         "excerpt": r.get("excerpt"),
         "context": r.get("context") or [],
         "has_article": bool(r.get("article")),
+        "own": bool(r.get("own")),
     }
     if kind == "score":
         out["score"] = (r["metrics"] or {}).get("board") or {}
         out["metrics"] = {}
     if kind == "event":
         out["event"] = {"label": llm.get("life_event") or "LIFE EVENT"}
+    if kind == "goal":
+        out["goal"] = (r["metrics"] or {}).get("goal") or {}
+        out["metrics"] = {}
     return out
 
 
@@ -205,6 +222,10 @@ def item_detail(item_id: str):
     out = to_api(r)
     out["article"] = r["article"]
     out["comments_available"] = r["source"] == "hn"
+    with db.pool.connection() as conn:
+        out["topics"] = conn.execute(
+            """SELECT t.id, t.label, t.category, t.state FROM item_topics it JOIN topics t ON t.id = it.topic_id
+               WHERE it.item_id = %s ORDER BY t.category, t.label""", (item_id,)).fetchall()
     return out
 
 
@@ -288,6 +309,139 @@ def refresh_now(tab: str = "mixed"):
         _refresh_lock.release()
 
 
+# ---------------------------------------------------------------- settings + topics
+
+class SettingsIn(BaseModel):
+    mix: dict[str, float] | None = None
+    discovery: dict[str, float] | None = None
+    people: dict[str, list[str]] | None = None
+    subreddits: list[str] | None = Field(default=None, max_length=200)
+    goals: list[dict] | None = Field(default=None, max_length=20)
+
+
+@app.get("/api/settings")
+def get_settings():
+    with db.pool.connection() as conn:
+        return relay_settings.load(conn)
+
+
+@app.put("/api/settings")
+def put_settings(body: SettingsIn):
+    with db.pool.connection() as conn:
+        cur = relay_settings.load(conn)
+        if body.mix is not None:
+            cur["mix"].update({k: max(0.0, min(3.0, float(v))) for k, v in body.mix.items() if k in relay_settings.SOURCES})
+        if body.discovery is not None:
+            cur["discovery"].update({k: max(0.0, min(2.0, float(v))) for k, v in body.discovery.items() if k in ("topic", "other")})
+        if body.people is not None:
+            for src, hs in body.people.items():
+                if src in relay_settings.PEOPLE_SOURCES:
+                    cur["people"][src] = sorted({relay_settings.clean_handle(h) for h in hs if h and h.strip()})[:500]
+        if body.subreddits is not None:
+            cur["subreddits"] = sorted({re.sub(r"^/?r/", "", s.strip()).lower() for s in body.subreddits if s.strip()})
+        if body.goals is not None:
+            goals = []
+            for g in body.goals:
+                try:
+                    goals.append({"sport": str(g.get("sport", "run")).lower()[:20],
+                                  "period": "month" if g.get("period") == "month" else "week",
+                                  "km": max(0.0, min(10000.0, float(g["km"])))})
+                except (KeyError, TypeError, ValueError):
+                    continue
+            cur["goals"] = goals
+        relay_settings.save(conn, cur)
+    with _rank_lock:
+        _rank_cache.clear()
+    return cur
+
+
+_TOPIC_STATS = """
+SELECT t.id, t.label, t.category, t.state,
+       count(DISTINCT i.id) AS posts,
+       count(DISTINCT s.item_id) AS seen,
+       count(DISTINCT f.item_id) AS kept
+FROM topics t
+LEFT JOIN item_topics it ON it.topic_id = t.id
+LEFT JOIN items i ON i.id = it.item_id AND i.fetched_at > now() - make_interval(days => %(days)s)
+LEFT JOIN seen s ON s.item_id = i.id
+LEFT JOIN feedback f ON f.item_id = i.id AND f.action IN ('up', 'more', 'open')
+GROUP BY t.id
+HAVING count(DISTINCT i.id) > 0 OR t.state <> 'neutral'
+ORDER BY count(DISTINCT s.item_id) DESC, count(DISTINCT i.id) DESC
+LIMIT 600
+"""
+
+
+@app.get("/api/topics")
+def get_topics(days: int = Query(30, ge=1, le=365)):
+    """Topics you've been seeing, grouped by category, busiest first."""
+    with db.pool.connection() as conn:
+        rows = conn.execute(_TOPIC_STATS, {"days": days}).fetchall()
+        untagged = conn.execute(
+            "SELECT count(*) AS n FROM items WHERE topics_at IS NULL AND source = ANY(%s) AND fetched_at > now() - interval '3 days'",
+            (list(relay_topics.TAGGED_SOURCES),)).fetchone()["n"]
+    cats: dict[str, dict] = {}
+    for r in rows:
+        c = cats.setdefault(r["category"], {"category": r["category"], "seen": 0, "kept": 0, "posts": 0, "topics": []})
+        c["topics"].append({k: r[k] for k in ("id", "label", "state", "posts", "seen", "kept")})
+        for k in ("seen", "kept", "posts"):
+            c[k] += r[k]
+    groups = sorted(cats.values(), key=lambda c: (c["seen"], c["posts"]), reverse=True)
+    return {"days": days, "tagger": relay_topics.available(), "untagged": untagged, "categories": groups}
+
+
+class TopicState(BaseModel):
+    state: Literal["neutral", "follow", "avoid"]
+
+
+@app.put("/api/topics/{topic_id}")
+def put_topic(topic_id: int, body: TopicState):
+    with db.pool.connection() as conn:
+        n = conn.execute("UPDATE topics SET state = %s WHERE id = %s", (body.state, topic_id)).rowcount
+    if not n:
+        raise HTTPException(404, "not found")
+    with _rank_lock:
+        _rank_cache.clear()
+    return {"ok": True}
+
+
+class NewTopic(BaseModel):
+    label: str = Field(min_length=1, max_length=60)
+    category: str = Field(default="Custom", max_length=40)
+    state: Literal["neutral", "follow", "avoid"] = "follow"
+
+
+@app.post("/api/topics")
+def add_topic(body: NewTopic):
+    """A topic you type in yourself. Posts get it when the tagger next sees one that fits."""
+    label = body.label.strip()
+    with db.pool.connection() as conn:
+        r = conn.execute(
+            """INSERT INTO topics (key, label, category, state) VALUES (%s, %s, %s, %s)
+               ON CONFLICT (key) DO UPDATE SET state = EXCLUDED.state RETURNING id""",
+            (re.sub(r"\s+", " ", label).lower(), label, body.category.strip() or "Custom", body.state),
+        ).fetchone()
+    with _rank_lock:
+        _rank_cache.clear()
+    return {"id": r["id"]}
+
+
+def _tag_now(item_id: str) -> None:
+    """Keep/More on a post the tagger hasn't reached yet: tag it straight away (in the background)."""
+    if not relay_topics.available():
+        return
+    try:
+        with db.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT id, source, title, body, excerpt, context, author_name FROM items WHERE id = %s AND topics_at IS NULL",
+                (item_id,)).fetchone()
+            if row:
+                with conn.transaction():
+                    relay_topics.tag(conn, [row])
+    except Exception:  # noqa: BLE001 - the background tagger will retry it
+        pass
+
+
 # ---------------------------------------------------------------- status
 
 @app.get("/api/status")
@@ -332,6 +486,8 @@ def feedback(fb: Feedback):
     with db.pool.connection() as conn:
         conn.execute("INSERT INTO feedback (item_id, action, author) VALUES (%s, %s, %s)",
                      (fb.item_id, fb.action, fb.author))
+        if fb.action in ("up", "more"):
+            threading.Thread(target=_tag_now, args=(fb.item_id,), daemon=True).start()
         if fb.action == "down":
             conn.execute("""INSERT INTO dropped (item_id) SELECT id FROM items WHERE id = %s
                             ON CONFLICT DO NOTHING""", (fb.item_id,))
@@ -460,14 +616,14 @@ class WItem(BaseModel):
     posted_at: datetime | None = None
     media: list[dict] = Field(default=[], max_length=20)
     metrics: dict = {}
-    found_via: Literal["follow", "feed"] = "follow"
+    found_via: Literal["follow", "feed", "self"] = "follow"  # self = your own activity (Strava)
     kind: Literal["post", "short", "event"] = "post"
     tabs: list[str] = []
     context: list["WContext"] = Field(default=[], max_length=3)
 
 
 class Ingest(BaseModel):
-    source: Literal["x", "instagram", "linkedin", "reddit", "bluesky", "tiktok", "youtube"]
+    source: Literal["x", "instagram", "linkedin", "reddit", "bluesky", "tiktok", "youtube", "strava"]
     items: list[WItem] = Field(max_length=1000)
 
 
@@ -477,7 +633,7 @@ def ingest(body: Ingest):
         "source": body.source,
         "external_id": it.external_id,
         "kind": it.kind,
-        "tabs": [t for t in it.tabs if t in TABS] + ["mixed"],
+        "tabs": [t for t in it.tabs if t in TABS] + ["mixed"] + (["personal"] if it.found_via == "self" else []),
         "title": it.title,
         "body": it.text,
         "url": it.url,
@@ -487,6 +643,7 @@ def ingest(body: Ingest):
         "media": [m for m in it.media if str(m.get("url", "")).startswith("/media/")],
         "metrics": it.metrics,
         "discovery": it.found_via == "feed",
+        "own": it.found_via == "self",
         "context": [{
             "kind": c.kind, "external_id": c.external_id, "url": c.url,
             "author": c.author.model_dump(), "text": c.text,
@@ -497,6 +654,17 @@ def ingest(body: Ingest):
     with db.pool.connection() as conn:
         new = db.upsert_items(conn, f"win-{body.source}", items, update=True)
     return {"accepted": new, "duplicates": len(items) - new}
+
+
+@app.get("/api/worker/config", dependencies=[Depends(worker_auth)])
+def worker_config():
+    """What the Windows collectors should follow, from the settings page."""
+    with db.pool.connection() as conn:
+        prefs = relay_settings.load(conn)
+        follow = conn.execute("SELECT label FROM topics WHERE state = 'follow' ORDER BY label").fetchall()
+        avoid = conn.execute("SELECT label FROM topics WHERE state = 'avoid' ORDER BY label").fetchall()
+    return {"subreddits": prefs.get("subreddits") or [], "people": prefs.get("people") or {},
+            "topics_follow": [r["label"] for r in follow], "topics_avoid": [r["label"] for r in avoid]}
 
 
 @app.get("/api/worker/batch", dependencies=[Depends(worker_auth)])

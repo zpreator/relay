@@ -31,6 +31,23 @@ export const api = {
   comments(id) {
     return MOCK ? mock.comments(id) : call(`/api/items/${encodeURIComponent(id)}/comments`);
   },
+  settings() {
+    return MOCK ? mock.settings() : call('/api/settings');
+  },
+  saveSettings(body) {
+    return MOCK ? mock.saveSettings(body) : call('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
+  },
+  topics() {
+    return MOCK ? mock.topics() : call('/api/topics');
+  },
+  topicState(id, state) {
+    if (MOCK) return Promise.resolve({ ok: true });
+    return call(`/api/topics/${id}`, { method: 'PUT', body: JSON.stringify({ state }) });
+  },
+  addTopic(label) {
+    if (MOCK) return Promise.resolve({ id: 0 });
+    return post('/api/topics', { label, state: 'follow' });
+  },
   refreshNow(tab) {
     if (MOCK) return Promise.resolve({ scores_refreshed: false });
     return call(`/api/refresh?tab=${encodeURIComponent(tab)}`, { method: 'POST' });

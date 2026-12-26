@@ -8,7 +8,8 @@ from datetime import timedelta
 import yaml
 
 from .. import db
-from . import articles, cachecow, espn, hn, langtag, rss
+from . import articles, cachecow, espn, goals, hn, langtag, rss
+from .. import topics
 
 log = logging.getLogger("relay.collect")
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "sources.yml"
@@ -22,6 +23,8 @@ JOBS = {
     "scores": ("LIVE SCORES", 60, espn.run_scores),
     "articles": ("ARTICLE READER", 300, articles.run),
     "langtag": ("LANGUAGE FILTER", 120, langtag.run),
+    "topics": ("TOPIC TAGGER", 180, topics.run),
+    "goals": ("STRAVA GOALS", 1800, goals.run),
 }
 
 
@@ -33,6 +36,10 @@ def record(conn, jid: str, state: str, note: str | None, every: int) -> None:
     # Jobs that create no items report what they did instead.
     if jid == "langtag":  # posts hidden as non-English
         q, args = "SELECT count(*) AS n FROM items WHERE lang NOT IN ('en', 'und') AND fetched_at > now() - interval '24 hours'", ()
+    elif jid == "topics":  # posts tagged with topics
+        q, args = "SELECT count(*) AS n FROM items WHERE topics_at > now() - interval '24 hours'", ()
+    elif jid == "goals":  # goal cards showing
+        q, args = "SELECT count(*) AS n FROM items WHERE collector = 'goals'", ()
     elif jid == "articles":  # articles read
         q, args = ("SELECT count(*) AS n FROM items WHERE article_at > now() - interval '24 hours' "
                    "AND (article IS NOT NULL OR excerpt IS NOT NULL)"), ()

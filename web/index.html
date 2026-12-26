@@ -31,7 +31,7 @@
       <button class="uplink" id="uplinkBtn" aria-haspopup="dialog"><span class="dot"></span><span id="uplinkText">UPLINK --/--</span></button>
       <span class="clock" id="clock" aria-label="Current time">--:--</span>
       <button class="tracker" id="refreshBtn" aria-label="Refresh feed" title="Refresh (R)"></button>
-      <button class="cfg" id="settingsBtn" aria-label="Settings" aria-haspopup="dialog">CFG</button>
+      <button class="cfg" id="settingsBtn" aria-label="Settings">CFG</button>
     </div>
   </header>
 
@@ -51,20 +51,7 @@
     <div class="dlg-body" id="statusBody"></div>
   </dialog>
 
-  <dialog id="settingsDlg" aria-labelledby="settingsTitle">
-    <div class="dlg-head"><span id="settingsTitle">TERMINAL CONFIG</span><button data-close aria-label="Close">✕</button></div>
-    <div class="dlg-body">
-      <div class="set-row"><span>PHOSPHOR</span>
-        <div class="seg" data-set="theme"><button data-v="green">GREEN</button><button data-v="amber">AMBER</button></div></div>
-      <div class="set-row"><span>CRT EFFECTS</span>
-        <div class="seg" data-set="fx"><button data-v="on">ON</button><button data-v="off">OFF</button></div></div>
-      <div class="set-row"><span>TINT IMAGES</span>
-        <div class="seg" data-set="phosphor"><button data-v="on">ON</button><button data-v="off">OFF</button></div></div>
-      <div class="set-row"><span>BOOT SEQUENCE</span><button class="btn" id="replayBoot">REPLAY</button></div>
-      <p class="dim small" id="dataMode"></p>
-      <p class="dim small">KEYS: J/K NEXT/PREV · R REFRESH · 1–6 CHANNELS</p>
-    </div>
-  </dialog>
+  <section id="settingsPage" class="detail" hidden role="dialog" aria-modal="true" aria-label="Settings"></section>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

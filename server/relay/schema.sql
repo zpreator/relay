@@ -78,3 +78,26 @@ CREATE INDEX IF NOT EXISTS items_article_todo ON items (fetched_at DESC) WHERE a
 -- 2026-12-26: language tag for the English-only filter (see relay/lang.py)
 ALTER TABLE items ADD COLUMN IF NOT EXISTS lang text;
 CREATE INDEX IF NOT EXISTS items_lang_todo ON items (fetched_at DESC) WHERE lang IS NULL;
+
+-- 2026-12-26: topics (tagged by Claude Haiku, see relay/topics.py), settings, own activities
+CREATE TABLE IF NOT EXISTS topics (
+  id         serial PRIMARY KEY,
+  key        text UNIQUE NOT NULL,           -- normalized label, for de-duplication
+  label      text NOT NULL,
+  category   text NOT NULL DEFAULT 'Misc',
+  state      text NOT NULL DEFAULT 'neutral', -- neutral | follow (look for) | avoid
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS item_topics (
+  item_id  text REFERENCES items(id) ON DELETE CASCADE,
+  topic_id integer REFERENCES topics(id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, topic_id)
+);
+CREATE INDEX IF NOT EXISTS item_topics_topic ON item_topics (topic_id);
+CREATE TABLE IF NOT EXISTS settings (
+  key   text PRIMARY KEY,
+  value jsonb NOT NULL
+);
+ALTER TABLE items ADD COLUMN IF NOT EXISTS topics_at timestamptz;   -- when topic tagging ran
+ALTER TABLE items ADD COLUMN IF NOT EXISTS own boolean NOT NULL DEFAULT false;  -- your own activity (Strava)
+CREATE INDEX IF NOT EXISTS items_topics_todo ON items (fetched_at DESC) WHERE topics_at IS NULL;

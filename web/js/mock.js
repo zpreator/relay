@@ -45,6 +45,16 @@ const shortPoster = (seed, label) => ({ type: 'image', url: wire(seed, 360, 640,
 
 const ITEMS = [
   {
+    id: 'g1', kind: 'goal', source: 'relay', tabs: ['mixed', 'personal'], posted_at: ago(10),
+    title: 'Behind on your weekly run goal: 8.4 of 25 km', text: '16.6 km to go with 3 days left. A 5.5 km run today gets you back on pace.',
+    goal: { sport: 'run', period: 'week', target_km: 25, done_km: 8.4, expected_km: 14.3, remaining_km: 16.6, days_left: 3, suggest_km: 5.5 },
+  },
+  {
+    id: 'st1', kind: 'post', source: 'strava', tabs: ['mixed', 'personal'], posted_at: ago(130),
+    author: { name: 'Sam Ortiz', handle: 'samortiz' }, title: 'Morning tempo', url: 'https://www.strava.com/',
+    metrics: { sport: 'run', distance_m: 10120, moving_s: 2875, elev_m: 64, likes: 12 },
+  },
+  {
     id: 'b1', kind: 'brief', source: 'wire', tabs: ['mixed', 'news'], posted_at: ago(150),
     brief: {
       sections: [
@@ -258,6 +268,7 @@ export async function item(id) {
   return {
     ...it,
     comments_available: it.source === 'hn',
+    topics: [{ id: 1, label: 'Local LLMs', category: 'AI', state: 'follow' }, { id: 2, label: 'Model evaluation', category: 'AI', state: 'neutral' }],
     article: it.source === 'hn' || it.source === 'rss'
       ? 'This is simulated article text, standing in for the readable version of the linked page.\nIn live mode the server fetches the article, strips navigation and ads, and keeps the text so it reads here.\nLong articles show their reading time in the header above.'
       : null,
@@ -273,6 +284,29 @@ export async function comments() {
       { id: 'c1', author: 'kernel_panic', depth: 0, posted_at: ago(300), text: 'The data pipeline section is the real gem here. Most of the gains came from deduplication.' },
       { id: 'c2', author: 'quant_goblin', depth: 1, posted_at: ago(250), text: 'Agreed. I saw the same thing training on a 24GB card: cleaner data beat a bigger model.' },
       { id: 'c3', author: 'lurker42', depth: 0, posted_at: ago(200), text: 'Write-up with numbers: https://example.com/numbers' },
+    ],
+  };
+}
+
+let mockPrefs = {
+  mix: { x: 1, instagram: 1, linkedin: 1, reddit: 1, strava: 1, hn: 1, rss: 1, espn: 1, youtube: 1, tiktok: 1 },
+  discovery: { topic: 0.7, other: 0.2 },
+  people: { x: ['samortiz'], instagram: ['jordan.reyes', 'carol.b.photos'], linkedin: [], strava: [], reddit: [] },
+  subreddits: ['localllama', 'machinelearning'],
+  goals: [{ sport: 'run', period: 'week', km: 25 }],
+};
+export async function settings() { await delay(80); return structuredClone(mockPrefs); }
+export async function saveSettings(body) { await delay(80); mockPrefs = { ...mockPrefs, ...body }; return structuredClone(mockPrefs); }
+export async function topics() {
+  await delay(100);
+  const t = (id, label, seen, kept, state = 'neutral') => ({ id, label, seen, kept, posts: seen + 3, state });
+  return {
+    days: 30, tagger: true, untagged: 12,
+    categories: [
+      { category: 'AI', seen: 142, kept: 19, posts: 180, topics: [t(1, 'Local LLMs', 61, 11, 'follow'), t(2, 'Model evaluation', 40, 6), t(3, 'AI policy', 41, 2)] },
+      { category: 'Hockey', seen: 58, kept: 9, posts: 70, topics: [t(4, 'Utah Mammoth', 44, 8, 'follow'), t(5, 'NHL trades', 14, 1)] },
+      { category: 'Politics', seen: 51, kept: 0, posts: 66, topics: [t(6, 'US Congress', 30, 0), t(7, 'Celebrity feuds', 21, 0, 'avoid')] },
+      { category: 'Running', seen: 12, kept: 4, posts: 15, topics: [t(8, 'Marathon training', 12, 4)] },
     ],
   };
 }

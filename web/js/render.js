@@ -40,6 +40,29 @@ function media(item, { trueColor = false } = {}) {
     `<button class="img${trueColor ? ' true' : ''}" aria-label="Toggle true color"><img src="${esc(safeSrc(m.url))}" alt="${esc(m.alt || '')}" loading="lazy" decoding="async"></button>`).join('')}</div>`;
 }
 
+function duration(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = Math.round(s % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+/** Strava activity: sport, distance, time, pace or speed, climb. */
+function activity(item) {
+  const m = item.metrics || {};
+  if (!m.distance_m && !m.moving_s) return '';
+  const km = (m.distance_m || 0) / 1000;
+  const sport = String(m.sport || 'activity').toUpperCase();
+  const parts = [`<b>${esc(sport)}</b>`];
+  if (km) parts.push(`${km.toFixed(km < 10 ? 2 : 1)} KM`);
+  if (m.moving_s) parts.push(duration(m.moving_s));
+  if (km && m.moving_s) {
+    parts.push(['RUN', 'WALK', 'HIKE'].includes(sport)
+      ? `${duration(m.moving_s / km)} /KM`
+      : `${(km / (m.moving_s / 3600)).toFixed(1)} KM/H`);
+  }
+  if (m.elev_m) parts.push(`▲ ${Math.round(m.elev_m)} M`);
+  return `<div class="activity">${parts.join(' · ')}</div>`;
+}
+
 function metrics(item) {
   const m = item.metrics || {};
   const parts = [];
@@ -112,7 +135,20 @@ const card = (item, cls, inner) =>
   `<article class="card ${cls}" data-id="${esc(item.id)}" data-source="${esc(item.source)}" data-author="${esc(item.author?.handle || '')}">${inner}</article>`;
 
 function post(item) {
-  return card(item, 'post', meta(item) + body(item) + media(item) + metrics(item) + why(item) + actions(item));
+  return card(item, `post${item.own ? ' own' : ''}`, meta(item) + body(item) + activity(item) + media(item) + metrics(item) + why(item) + actions(item));
+}
+
+function goal(item) {
+  const g = item.goal || {};
+  const pct = (v) => Math.max(0, Math.min(100, (100 * (v || 0)) / (g.target_km || 1)));
+  return card(item, 'goal',
+    `<div class="event-bar"><span>GOAL CHECK</span><span>${esc(String(g.period || 'week').toUpperCase())}LY ${esc(String(g.sport || '').toUpperCase())}</span></div>
+     <h3 class="title">${esc(item.title)}</h3>
+     <div class="gbar" role="img" aria-label="${esc(g.done_km)} of ${esc(g.target_km)} km; pace needs ${esc(g.expected_km)}">
+       <span class="gdone" style="width:${pct(g.done_km)}%"></span><span class="gpace" style="left:${pct(g.expected_km)}%"></span></div>
+     <div class="gnums"><span>${esc(g.done_km)} KM DONE</span><span>PACE NEEDS ${esc(g.expected_km)}</span><span>GOAL ${esc(g.target_km)}</span></div>
+     ${item.text ? `<p class="summary">${esc(item.text)}</p>` : ''}
+     <div class="actions"><a class="btn" href="https://www.strava.com/dashboard" target="_blank" rel="noopener noreferrer">OPEN STRAVA ↗</a></div>`);
 }
 
 function event(item) {
@@ -168,6 +204,7 @@ export function renderItem(item) {
     case 'event': return event(item);
     case 'cluster': return cluster(item);
     case 'score': return score(item);
+    case 'goal': return goal(item);
     default: return post(item);
   }
 }
@@ -249,7 +286,14 @@ export function renderDetail(item) {
       media(item, { trueColor: true }) + metrics(item) + why(item) +
       actions(item).replace('<button data-detail title="Details, article and comments">▤ VIEW</button>', ''));
   }
-  return core + reader + '<section class="comments" id="comments"></section>';
+  const tlabel = { follow: 'LOOK FOR', neutral: '·', avoid: 'AVOID' };
+  const topics = item.topics?.length
+    ? `<section class="dtopics"><h4>// TOPICS</h4>${item.topics.map((t) => `<div class="trow" data-topic="${esc(t.id)}">
+        <span class="tname">${esc(t.label)} <span class="dim">${esc(t.category)}</span></span>
+        <span class="seg tseg">${['follow', 'neutral', 'avoid'].map((st) =>
+          `<button data-tstate="${st}" aria-pressed="${t.state === st}" class="ts-${st}">${tlabel[st]}</button>`).join('')}</span></div>`).join('')}</section>`
+    : '';
+  return core + topics + reader + '<section class="comments" id="comments"></section>';
 }
 
 export function renderComments(d) {
