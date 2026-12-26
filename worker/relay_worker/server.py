@@ -104,6 +104,10 @@ class WorkerAPI:
                          timeout=max(60.0, len(data) / 1_000_000))
         return out["url"]
 
+    def worker_config(self) -> dict:
+        """What to follow, from the settings page: subreddits, people, topics_follow, topics_avoid."""
+        return self._call("GET", "/api/worker/config") or {}
+
     def ingest(self, source: str, items: list[dict]) -> dict:
         total = {"accepted": 0, "duplicates": 0}
         for i in range(0, len(items), 200):

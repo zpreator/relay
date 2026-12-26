@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         handler=run_login
     )
     once = sub.add_parser("once", help="run one job once")
-    once.add_argument("job", help="export-cookies | guard | instagram | x | x-foryou | linkedin")
+    once.add_argument("job", help="export-cookies | guard | instagram | x | x-foryou | linkedin | reddit")
     once.add_argument("--dry-run", action="store_true",
                       help="collectors: write JSON to logs\\dryrun\\ and send nothing (default: send to the server)")
     once.set_defaults(handler=run_once)
