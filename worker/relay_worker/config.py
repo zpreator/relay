@@ -9,7 +9,7 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(r"C:\relay")
 ENV_VAR = "RELAY_CONFIG"
-DEFAULT_RUNS_PER_DAY = {"instagram": 2, "x": 4, "x-foryou": 3, "linkedin": 1, "reddit": 12}
+DEFAULT_RUNS_PER_DAY = {"instagram": 2, "x": 4, "x-foryou": 3, "linkedin": 1, "reddit": 12, "strava": 8}
 
 
 class ConfigError(Exception):

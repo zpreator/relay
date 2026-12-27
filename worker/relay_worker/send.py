@@ -177,7 +177,7 @@ def to_ingest(post: Post, media: list[dict], context: list[dict] | None = None) 
         "posted_at": post.posted_at,
         "media": media,
         "metrics": post.metrics,
-        "found_via": "feed" if post.found_via == "discovery" else "follow",
+        "found_via": {"discovery": "feed", "self": "self"}.get(post.found_via, "follow"),
         "kind": "post",
         "tabs": [],  # tabs are assigned by ranking; until the LLM layer exists, posts land in MIX
         "context": context or [],

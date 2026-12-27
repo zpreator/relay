@@ -61,11 +61,12 @@ responses (DMs, inboxes, contact pickers) are never parsed or saved.
 | `x` / `x-foryou` | `HomeLatestTimeline` / `HomeTimeline` GraphQL; quoted and reposted tweets stay inside their post | 150 / 100 |
 | `linkedin` | Page markup (`data-view-name` elements): LinkedIn's web app sends no feed JSON. Times come from "8h •" labels, so they are approximate; text behind "…more" may be cut short; post URLs only when the page carries an activity id | 80 |
 | `reddit` | Reddit's own JSON listings, fetched through the signed-in browser (no scrolling, no API key): home feed and each subreddit from the settings page, plus `r/popular` as discovery (Reddit refuses topic search to a browser session). Skips stickied, NSFW, promoted and avoided-topic posts. At most 40 requests per run, 2 s apart; every 2 hours | 25 per listing |
+| `strava` | Friends' activities from the dashboard's following feed (the same JSON the page loads when you scroll, read from the top, up to 4 pages), with distance, moving time, elevation, kudos and photos; plus your own activities from the last 30 days (training page JSON) sent as `self`, which count toward goals. Never gives kudos, comments or follows; every 3 hours | 4 feed pages, 3 training pages |
 
 ## The worker loop and the scheduled task
 
 `run` keeps one collector running at a time. Schedules are `[schedule.runs_per_day]` in
-`C:\relay\config.toml` (instagram 2, x 4, x-foryou 3, linkedin 1, reddit 12; 0 turns one off), each run jittered by
+`C:\relay\config.toml` (instagram 2, x 4, x-foryou 3, linkedin 1, reddit 12, strava 8; 0 turns one off), each run jittered by
 ±20 minutes, with 2–5 minutes between runs. Run history and the next due time live in
 `C:\relay\state\collectors.json`.
 

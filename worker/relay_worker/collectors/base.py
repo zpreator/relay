@@ -71,7 +71,7 @@ class Post:
     posted_at: str | None  # ISO 8601 UTC
     media: list[dict[str, Any]] = field(default_factory=list)  # [{type: image|video, url, w?, h?}]
     metrics: dict[str, int] = field(default_factory=dict)
-    found_via: str = "unknown"  # follow | discovery | unknown
+    found_via: str = "unknown"  # follow | discovery | self (your own, e.g. Strava) | unknown
     title: str | None = None
     # Posts this one answers, quotes or reposts: [{kind: reply_to|quote|repost, external_id, url,
     # author, text, posted_at, media}] with media as source URLs (uploaded like the post's own).
@@ -297,6 +297,10 @@ def run_dry(cfg: Config, collector: Collector) -> int:
     with_time = sum(bool(p.posted_at) for p in posts)
     print(f"{collector.name}: {len(posts)} posts in {took:.0f} s -> {out}")
     print(f"  with text {with_text}, with time {with_time}, with media {with_media}; raw JSON in {snapshot_dir}")
+    via: dict[str, int] = {}
+    for p in posts:
+        via[p.found_via] = via.get(p.found_via, 0) + 1
+    print("  found via " + ", ".join(f"{k} {v}" for k, v in sorted(via.items())))
     st = getattr(collector, "stats", {})
     if st:
         print(f"  scrolls {st['scrolls']}, page moved on {st['moved']}, needed Page Down {st['page_down']}, "
