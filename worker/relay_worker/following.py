@@ -8,6 +8,7 @@ count on the owner's profile; everything else is opening a page and scrolling.
 
 from __future__ import annotations
 
+import html
 import json
 import random
 import re
@@ -15,7 +16,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from .browser import ProfileBusy, WrongUser, block_notifications, open_profile
 from .collectors.base import LOGIN_WALL, LoginNeeded, RateLimited, is_private, walk
@@ -42,8 +43,10 @@ class Section:
     accounts: dict[str, Account] = field(default_factory=dict)
 
     def add(self, a: Account | None) -> None:
-        if a and a.handle and a.handle.lower() not in self.accounts:
-            self.accounts[a.handle.lower()] = a
+        if not a or not a.handle:
+            return
+        known = self.accounts.setdefault(unquote(a.handle).lower(), a)
+        known.name = known.name or a.name
 
     def report(self) -> str:
         n = len(self.accounts)
@@ -88,6 +91,13 @@ class Site:
     def wants(self, url: str) -> bool:
         return False
 
+    def parse_body(self, body: str) -> list[Account]:
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return []
+        return [] if is_private(data) else self.parse(data)
+
     def parse(self, data: Any) -> list[Account]:
         return []
 
@@ -103,12 +113,11 @@ class Site:
     def harvest(self, page, section: Section) -> None:
         while self._queue:
             try:
-                data = json.loads(self._queue.pop(0).text())
+                body = self._queue.pop(0).text()
             except Exception:
-                continue  # no longer available, or not JSON
-            if not is_private(data):
-                for a in self.parse(data):
-                    section.add(a)
+                continue  # no longer available
+            for a in self.parse_body(body):
+                section.add(a)
         for a in self.rows(page):
             section.add(a)
         if self.capture:
@@ -127,6 +136,9 @@ class Site:
         idle = 0
         while idle < IDLE_ROUNDS and len(section.accounts) < MAX_ACCOUNTS:
             before = len(section.accounts)
+            if idle == IDLE_ROUNDS // 2:  # a stalled list often loads its next batch after a small move back up
+                page.mouse.wheel(0, -900)
+                page.wait_for_timeout(random.uniform(1500, 3000))
             page.mouse.wheel(0, random.randint(900, 1600))
             page.wait_for_timeout(random.uniform(1500, 3500))
             self.check(page)
@@ -152,7 +164,20 @@ class XSite(Site):
     def wants(self, url: str) -> bool:
         parts = urlsplit(url)
         op = parts.path.rsplit("/", 1)[-1]
+        if self.owner and parts.path.lower() == f"/{self.owner}/following".lower():
+            return True  # the page itself: the first 50 rows are built into it
         return "/graphql/" in parts.path and "follow" in op.lower() and not re.search(r"whotofollow|followers|timeline", op, re.I)
+
+    def parse_body(self, body: str) -> list[Account]:
+        if not body.lstrip().startswith("<"):
+            return super().parse_body(body)
+        out = []
+        for m in re.finditer(r'"following_timeline":', body):
+            try:
+                out += self.parse(json.JSONDecoder().raw_decode(body, m.end())[0])
+            except ValueError:
+                continue
+        return out
 
     def parse(self, data: Any) -> list[Account]:
         out = []
@@ -183,8 +208,22 @@ class XSite(Site):
         self.scroll(page, section)
 
 
+_IG_ROWS = r"""() => {
+  const box = document.querySelector('[role="dialog"]'), out = new Map();
+  if (!box) return [];
+  const stop = [...box.querySelectorAll('h1, h2, h3, h4, span')].find(e => /^Suggested for you$/i.test(e.textContent.trim()));
+  for (const a of box.querySelectorAll('a[href^="/"]')) {
+    if (stop && (stop.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    const m = a.getAttribute('href').match(/^\/([\w.]+)\/$/);
+    if (m) out.set(m[1], { handle: m[1], name: null });
+  }
+  return [...out.values()];
+}"""
+
+
 class InstagramSite(Site):
     name, domain = "instagram", "instagram.com"
+    saw_json = False
     visible_js = """() => [...new Set([...document.querySelectorAll('[role="dialog"] a[href^="/"]')]
       .map(a => a.getAttribute('href').split('/')[1]).filter(Boolean))].slice(0, 200)"""
 
@@ -193,8 +232,16 @@ class InstagramSite(Site):
 
     def parse(self, data: Any) -> list[Account]:
         users = data.get("users") if isinstance(data, dict) else None
+        self.saw_json = self.saw_json or bool(users)
         return [Account(u["username"], u.get("full_name") or None, f"https://www.instagram.com/{u['username']}/")
                 for u in users or [] if isinstance(u, dict) and u.get("username")]
+
+    def rows(self, page) -> list[Account]:
+        """The open list itself, used only when its JSON isn't where we expect it."""
+        if self.saw_json:
+            return []
+        return [Account(r["handle"], r["name"], f"https://www.instagram.com/{r['handle']}/")
+                for r in page.evaluate(_IG_ROWS) if r["handle"] != self.owner]
 
     def read(self, page) -> None:
         self.open(page, "https://www.instagram.com/")
@@ -205,7 +252,7 @@ class InstagramSite(Site):
         section = Section("following")
         self.sections.append(section)
         self.open(page, f"https://www.instagram.com/{self.owner}/")
-        link = page.locator(f'a[href="/{self.owner}/following/"]').first
+        link = page.locator("a").filter(has_text=re.compile(r"^\s*[\d.,]+[KM]?\s+following\s*$", re.I)).first
         link.wait_for(timeout=20_000)
         section.expected = count_of(link.inner_text())
         for _ in range(4):  # an early click does nothing until the page's scripts have loaded
@@ -243,6 +290,40 @@ class LinkedInSite(Site):
         ("pages followed", "https://www.linkedin.com/mynetwork/network-manager/company/", "page"),
     )
     want = "in"
+    # A followed page's link holds its number; the page's own data pairs that number with its name.
+    _COMPANY = re.compile(r'fsd_company:(\d+),COMPANY\)"(?:(?!"entityUrn").)*?"navigationUrl":"https://www\.linkedin\.com'
+                          r'/(?:company|school|showcase)/([^/"?]+)', re.S)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.slugs: dict[str, str] = {}
+
+    def wants(self, url: str) -> bool:
+        path = urlsplit(url).path
+        return path == "/voyager/api/graphql" or path.startswith("/mynetwork/network-manager/company") \
+            or path.endswith("/rsc-action/actions/pagination")
+
+    def parse_body(self, body: str) -> list[Account]:
+        if self.want == "in":  # the next batch of people; their names are filled in from the page
+            return [Account(quote(s), None, f"https://www.linkedin.com/in/{quote(s)}/")
+                    for s in dict.fromkeys(re.findall(r'"pageKey":"profile_view_base","title":"","url":"/in/([^/"\\]+)/"', body))]
+        if self.want == "page":
+            if body.lstrip().startswith("<"):
+                body = html.unescape(body)
+            self.slugs.update(self._COMPANY.findall(body))
+        return []  # followed pages are read from the page itself; this only supplies names for numbers
+
+    def name_pages(self, section: Section) -> None:
+        accounts = list(section.accounts.values())
+        section.accounts = {}
+        for a in accounts:
+            slug = self.slugs.get(a.handle)
+            if slug:
+                a.handle, a.url = slug, f"https://www.linkedin.com/company/{slug}/"
+            section.add(a)
+        numbers = sum(a.handle.isdigit() for a in section.accounts.values())
+        if numbers:
+            print(f"  {numbers} pages are listed by number because LinkedIn didn't give their name")
 
     def rows(self, page) -> list[Account]:
         out = []
@@ -263,6 +344,8 @@ class LinkedInSite(Site):
             m = re.search(r"([\d,]+)\s+(?:connections?|people|pages?|companies)\b|following\s+([\d,]+)\s+", text, re.I)
             section.expected = count_of(m.group(1) or m.group(2)) if m else None
             self.scroll(page, section)
+            if self.want == "page":
+                self.name_pages(section)
 
 
 _ST_ROWS = r"""() => {

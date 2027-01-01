@@ -70,6 +70,9 @@ def not_built(step: str):
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")  # an emoji in a post must not crash a redirected console
     parser = argparse.ArgumentParser(prog="relay_worker", description="Relay Windows worker")
     parser.add_argument("--config", help="path to config.toml (default: $RELAY_CONFIG or C:\\relay\\config.toml)")
     parser.add_argument("--version", action="version", version=__version__)
