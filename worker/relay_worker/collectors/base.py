@@ -49,6 +49,23 @@ def is_private(data: Any) -> bool:
     return isinstance(inner, dict) and any(PRIVATE_KEYS.search(k) for k in inner)
 
 
+PHOTO_WIDTH = 1080  # sharp on a phone; originals (3072 x 4096 from Instagram) take seconds to load and draw
+
+
+def fit(sizes: list[dict], w: str = "width", h: str = "height") -> dict | None:
+    """The smallest version at least PHOTO_WIDTH wide with the same shape as the largest one (sites also list
+    square crops); the largest when none is big enough."""
+    sizes = [s for s in sizes or [] if isinstance(s, dict)]
+    if not sizes:
+        return None
+    big = max(sizes, key=lambda s: (s.get(w) or 0) * (s.get(h) or 0))
+    if not big.get(w) or not big.get(h):
+        return big
+    shape = big[h] / big[w]
+    same = [s for s in sizes if (s.get(w) or 0) >= PHOTO_WIDTH and abs((s.get(h) or 0) / s[w] - shape) < 0.02 * shape]
+    return min(same, key=lambda s: s[w], default=big)
+
+
 def wanted(cfg: Config, post: Post) -> bool:
     """With follow_only, suggested posts (and any the site doesn't label) are dropped before media downloads."""
     return not cfg.follow_only or post.found_via in ("follow", "self")

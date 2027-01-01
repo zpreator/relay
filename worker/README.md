@@ -58,6 +58,8 @@ responses (DMs, inboxes, contact pickers) are never parsed or saved.
 With `[collect] follow_only = true` (the default), suggested posts are dropped before any media is
 downloaded, Reddit skips `r/popular`, and X For You is off.
 
+Photos are taken about 1,080 pixels wide, because full-size originals are slow to load in the app.
+
 | Collector | Where posts come from | Cap |
 | --- | --- | --- |
 | `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
@@ -76,7 +78,7 @@ nothing and writes the list to `logs\dryrun\`; names never go to `worker.log`.
 ## The worker loop and the scheduled task
 
 `run` keeps one collector running at a time. Schedules are `[schedule.runs_per_day]` in
-`C:\relay\config.toml` (instagram 2, x 4, x-foryou 0, linkedin 1, reddit 12, strava 8; 0 turns one off), each run jittered by
+`C:\relay\config.toml` (instagram 4, x 8, x-foryou 0, linkedin 2, reddit 12, strava 8; 0 turns one off), each run jittered by
 ±20 minutes, with 2–5 minutes between runs. Run history and the next due time live in
 `C:\relay\state\collectors.json`.
 

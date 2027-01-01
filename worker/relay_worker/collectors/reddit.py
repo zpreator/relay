@@ -22,7 +22,7 @@ from typing import Any
 
 from ..browser import open_profile
 from ..config import Config
-from .base import Collector, LoginNeeded, Post, RateLimited, iso_from_unix
+from .base import Collector, LoginNeeded, Post, RateLimited, iso_from_unix, fit
 
 BASE = "https://www.reddit.com"
 MAX_REQUESTS = 40
@@ -34,7 +34,8 @@ def _clean(url: str | None) -> str | None:
 
 def _media(d: dict) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    preview = ((d.get("preview") or {}).get("images") or [{}])[0].get("source") or {}
+    shown = ((d.get("preview") or {}).get("images") or [{}])[0]
+    preview = fit([shown.get("source") or {}, *(shown.get("resolutions") or [])]) or {}
     poster = _clean(preview.get("url"))
     video = ((d.get("secure_media") or d.get("media") or {}).get("reddit_video") or {})
     if video.get("fallback_url"):
@@ -43,7 +44,10 @@ def _media(d: dict) -> list[dict[str, Any]]:
         return out
     meta = d.get("media_metadata") or {}
     for g in (d.get("gallery_data") or {}).get("items") or []:
-        s = (meta.get(g.get("media_id")) or {}).get("s") or {}
+        item = meta.get(g.get("media_id")) or {}
+        s = item.get("s") or {}
+        if s.get("u"):  # a still photo; animated ones have no smaller version that moves
+            s = fit([s, *(item.get("p") or [])], "x", "y")
         url = _clean(s.get("u") or s.get("gif"))
         if url:
             out.append({"type": "image", "url": url, "w": s.get("x"), "h": s.get("y")})

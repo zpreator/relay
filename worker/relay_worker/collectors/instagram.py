@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Collector, Post, iso_from_unix, walk
+from .base import Collector, Post, fit, iso_from_unix, walk
 
 AD_KEYS = {"ad": "promoted", "is_ad": "promoted", "ad_id": "promoted", "ad_metadata": "promoted", "injected": "promoted", "is_paid_partnership_ad": "promoted"}
 
@@ -20,7 +20,7 @@ def _media_of(m: dict) -> list[dict[str, Any]]:
     out = []
     for it in items:
         video = _best(it.get("video_versions"))
-        image = _best((it.get("image_versions2") or {}).get("candidates"))
+        image = fit((it.get("image_versions2") or {}).get("candidates"))
         if video:
             out.append({"type": "video", "url": video.get("url"), "poster": image.get("url") if image else None,
                         "w": video.get("width"), "h": video.get("height")})
