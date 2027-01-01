@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from .base import Collector, Post, walk
+from .base import Collector, Post, is_private, walk
+
+_STATIC = (".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".woff", ".woff2", ".ico", ".webp", ".mp4", ".m4s", ".m3u8", ".ts")
+# Never captured, even in a dry run: direct messages, chat, calls and notifications.
+_PRIVATE_URL = re.compile(r"dm_|/dm|direct|messag|chat|inbox|conversation|notification|call|account|settings|auth", re.I)
+_IDS_JS = """() => [...new Set([...document.querySelectorAll('article a[href*="/status/"]')]
+  .map(a => (a.getAttribute('href').match(/\\/status\\/(\\d{15,})/) || [])[1]).filter(Boolean))]"""
 
 # "nested": a tweet quoted or reposted inside another; it belongs to the outer post, not the feed.
 AD_KEYS = {"promotedMetadata": "promoted", "quoted_status_result": "nested", "retweeted_status_result": "nested"}
@@ -125,6 +134,65 @@ def _media(legacy: dict) -> list[dict[str, Any]]:
     return out
 
 
+class TabNotSelected(Exception):
+    pass
+
+
+class _Capture:
+    """Dry runs only: finds which responses carry the posts on screen, since X changes its web app.
+    A body is saved only if it contains the id of a post visible in the feed; for everything else only
+    the host and path are noted. Message, chat, notification and account URLs are ignored entirely."""
+
+    def __init__(self, page, folder: Path):
+        self.page, self.folder = page, folder
+        self.finished: list = []
+        self.unmatched: list[tuple[str, str]] = []  # (host + path, body), retried once more posts are on screen
+        self.saved: list[str] = []
+        page.on("requestfinished", self._on_finished)
+
+    def _on_finished(self, request) -> None:
+        parts = urlsplit(request.url)
+        host = parts.hostname or ""
+        if (host == "x.com" or host.endswith(".x.com")) and not parts.path.lower().endswith(_STATIC) \
+                and not _PRIVATE_URL.search(parts.path):
+            self.finished.append(request)
+
+    def save(self) -> None:
+        while self.finished:
+            request = self.finished.pop(0)
+            parts = urlsplit(request.url)
+            try:
+                self.unmatched.append((f"{parts.hostname}{parts.path}", request.response().text()))
+            except Exception:
+                continue  # no body, or no longer available
+        ids = self.page.evaluate(_IDS_JS)
+        left = []
+        for where, body in self.unmatched:
+            if not any(i in body for i in ids):
+                left.append((where, body))
+                continue
+            try:
+                private = is_private(json.loads(body))
+            except ValueError:
+                private = False
+            if private:
+                continue
+            self.folder.mkdir(parents=True, exist_ok=True)
+            name = f"capture-{len(self.saved) + 1:03d}.txt"
+            (self.folder / name).write_text(f"{where}\n{body}", encoding="utf-8")
+            self.saved.append(f"{name}: {where}")
+        self.unmatched = left
+
+    def report(self) -> list[str]:
+        self.page.remove_listener("requestfinished", self._on_finished)
+        if self.folder.exists() or self.unmatched:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            (self.folder / "capture-index.txt").write_text(
+                "WITH POSTS\n" + "\n".join(self.saved) + "\n\nWITHOUT POSTS (paths only)\n"
+                + "\n".join(sorted({w for w, _ in self.unmatched})), encoding="utf-8")
+        return [] if self.saved else ["capture: no response contained the posts on screen"]
+
+
 class _XTimeline(Collector):
     source = "x"
     feed_url = "https://x.com/home"
@@ -138,8 +206,35 @@ class _XTimeline(Collector):
         page.goto(self.feed_url, wait_until="domcontentloaded")
         tab = page.get_by_role("tab", name=self.tab_name)
         tab.wait_for(timeout=20_000)
+        # Selecting the feed tab is the one click allowed besides scrolling. The page is drawn by the
+        # server before its scripts run, so an early click does nothing: check that it took.
+        for _ in range(6):
+            if tab.get_attribute("aria-selected") == "true":
+                return
+            tab.click()
+            page.wait_for_timeout(2500)
         if tab.get_attribute("aria-selected") != "true":
-            tab.click()  # selecting the feed tab is the one click allowed besides scrolling
+            raise TabNotSelected(f"the {self.tab_name!r} tab did not open")
+
+    def collect(self, cfg, snapshot_dir: Path | None = None, on_done=None, failure_dir: Path | None = None) -> list[Post]:
+        self._snapshot_dir = snapshot_dir
+        return super().collect(cfg, snapshot_dir=snapshot_dir, on_done=on_done, failure_dir=failure_dir)
+
+    def _scroll_feed(self, page, posts, drain, harvest_page) -> None:
+        self.skipped: list[str] = []
+        capture = _Capture(page, self._snapshot_dir) if self._snapshot_dir else None
+
+        def drain_all() -> None:
+            drain()
+            if capture:
+                capture.save()
+
+        try:
+            super()._scroll_feed(page, posts, drain_all, harvest_page)
+        except TabNotSelected as e:
+            self.skipped.append(str(e))  # never read the wrong feed as if it were people you follow
+        if capture:
+            self.skipped += capture.report()
 
     def parse(self, data: Any) -> list[Post]:
         # Every tweet in the response by id, nested ones included, so replies can find their parent.

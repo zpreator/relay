@@ -55,6 +55,9 @@ posts, or other clicks. Each run stops at once on a sign-in wall or CAPTCHA (`LO
 HTTP 429 (`RATE LIMITED`), or a pop-up Escape can't close (`BLOCKED BY POP-UP`). Messaging
 responses (DMs, inboxes, contact pickers) are never parsed or saved.
 
+With `[collect] follow_only = true` (the default), suggested posts are dropped before any media is
+downloaded, Reddit skips `r/popular`, and X For You is off.
+
 | Collector | Where posts come from | Cap |
 | --- | --- | --- |
 | `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
@@ -66,7 +69,7 @@ responses (DMs, inboxes, contact pickers) are never parsed or saved.
 ## The worker loop and the scheduled task
 
 `run` keeps one collector running at a time. Schedules are `[schedule.runs_per_day]` in
-`C:\relay\config.toml` (instagram 2, x 4, x-foryou 3, linkedin 1, reddit 12, strava 8; 0 turns one off), each run jittered by
+`C:\relay\config.toml` (instagram 2, x 4, x-foryou 0, linkedin 1, reddit 12, strava 8; 0 turns one off), each run jittered by
 ±20 minutes, with 2–5 minutes between runs. Run history and the next due time live in
 `C:\relay\state\collectors.json`.
 

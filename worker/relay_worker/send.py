@@ -71,6 +71,8 @@ def heartbeat_collectors(cfg: Config) -> list[dict]:
     cutoff = _now() - timedelta(hours=24)
     out = []
     for name, e in sorted(load_state(cfg).items()):
+        if cfg.runs_per_day.get(name) == 0:  # turned off on purpose: not stale
+            e = {**e, "state": "ok", "note": "TURNED OFF"}
         out.append({
             "id": f"win-{name}"[:40],
             "name": name.upper()[:40],
@@ -235,6 +237,8 @@ def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResul
             state, note, code = "down", "INGEST FAILED", 7
             save_run(cfg, name, state, note, 0)
             return RunResult(code, f"{name}: ingest failed: {e}", state, note)
+    elif code == 0 and "discovery" in (getattr(collector, "dropped", None) or {}).values():
+        pass  # the feed loaded and was all suggestions: nothing from people you follow, not a failure
     elif code == 0:
         state, note, code = "stale", "NO POSTS", 5
 
@@ -242,6 +246,7 @@ def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResul
     took = time.monotonic() - started
     summary = (f"{name}: {len(items)} posts in {took:.0f} s; server accepted {result['accepted']} new, "
                f"{result['duplicates']} already known; media uploaded {uploader.uploaded}, failed {uploader.failed}"
+               + (f"; left out {len(collector.dropped)} suggested" if getattr(collector, "dropped", None) else "")
                + (f"; state {state.upper()} ({note})" if note else "")
                + (f"; {detail}" if detail else "")
                + (f"; screenshot in {failure_dir}" if failure_dir.exists() else ""))

@@ -49,6 +49,11 @@ def is_private(data: Any) -> bool:
     return isinstance(inner, dict) and any(PRIVATE_KEYS.search(k) for k in inner)
 
 
+def wanted(cfg: Config, post: Post) -> bool:
+    """With follow_only, suggested posts (and any the site doesn't label) are dropped before media downloads."""
+    return not cfg.follow_only or post.found_via in ("follow", "self")
+
+
 class LoginNeeded(Exception):
     pass
 
@@ -204,6 +209,13 @@ class Collector:
         posts: dict[str, Post] = {}
         pending: list = []  # matching Response objects; bodies are read outside the event handler
         n_saved = 0
+        self.dropped = {}  # suggested posts left out by follow_only: id -> found_via
+
+        def add(post: Post) -> None:
+            if wanted(cfg, post):
+                posts.setdefault(post.external_id, post)
+            else:
+                self.dropped[post.external_id] = post.found_via
 
         def on_response(resp) -> None:
             if self.wants(resp.url):
@@ -236,11 +248,11 @@ class Collector:
                 if data is None:
                     continue
                 for post in self.parse(data):
-                    posts.setdefault(post.external_id, post)
+                    add(post)
 
         def harvest_page(page) -> None:
             for post in self.from_page(page):
-                posts.setdefault(post.external_id, post)
+                add(post)
 
         with open_profile(cfg, headless=True) as context:
             page = context.pages[0] if context.pages else context.new_page()
@@ -261,6 +273,9 @@ class Collector:
                 (snapshot_dir / "page.html").write_text(page.content(), encoding="utf-8")
                 (snapshot_dir / "page-url.txt").write_text(page.url, encoding="utf-8")
 
+            for post in list(posts.values()):  # collectors may add posts of their own while scrolling
+                if not wanted(cfg, post):
+                    self.dropped[post.external_id] = posts.pop(post.external_id).found_via
             result = list(posts.values())[: self.max_posts]
             result.sort(key=lambda p: p.posted_at or "", reverse=True)
             if on_done is not None:
@@ -305,6 +320,8 @@ def run_dry(cfg: Config, collector: Collector) -> int:
     if st:
         print(f"  scrolls {st['scrolls']}, page moved on {st['moved']}, needed Page Down {st['page_down']}, "
               f"pop-ups closed {st['popups_closed']}")
+    if getattr(collector, "dropped", None):
+        print(f"  left out {len(collector.dropped)} suggested posts (follow_only)")
     for s in getattr(collector, "skipped", None) or []:
         print(f"  skipped {s}")
     for p in posts[:3]:
