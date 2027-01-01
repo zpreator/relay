@@ -1,7 +1,8 @@
 """Heuristic ranking until the GPU worker supplies quality scores.
 
 score = source weight x freshness x engagement x quality, then a diversity pass so one
-author or source can't flood a page.
+author or source can't flood a page. Freshness fades to a floor instead of zero, so posts stay
+in the feed, below newer ones, until they leave the one-month window.
 """
 import math
 from datetime import datetime, timedelta
@@ -9,13 +10,15 @@ from datetime import datetime, timedelta
 TABS = ("mixed", "shorts", "personal", "news", "sports", "tech")
 HALF_LIFE_H = {"mixed": 18, "shorts": 96, "personal": 72, "news": 10, "sports": 12, "tech": 36}
 WINDOW = {
-    "mixed": timedelta(days=4),
+    "mixed": timedelta(days=30),
     "shorts": timedelta(days=30),
-    "personal": timedelta(days=14),
-    "news": timedelta(days=3),
-    "sports": timedelta(days=3),
-    "tech": timedelta(days=7),
+    "personal": timedelta(days=30),
+    "news": timedelta(days=30),
+    "sports": timedelta(days=30),
+    "tech": timedelta(days=30),
 }
+MIN_FRESH = 0.05  # an old post keeps this share of its score
+DIVERSIFY_TOP = 400  # the diversity pass is quadratic; posts below this rank follow by plain score
 MIXED_SHORTS_CAP = 8
 # Platforms where "discovery" means strangers' posts; HN/RSS discovery flags are sources you picked.
 SOCIAL = {"x", "instagram", "linkedin", "reddit", "bluesky", "strava"}
@@ -64,7 +67,7 @@ def base_score(row: dict, tab: str, as_of: datetime, prefs: dict | None = None) 
     if row["kind"] == "score":
         return float(row["weight"] or 1) * game_factor((row["metrics"] or {}).get("board") or {}, as_of)
     age_h = max(0.0, (as_of - row["posted_at"]).total_seconds() / 3600)
-    fresh = 0.5 ** (age_h / HALF_LIFE_H[tab])
+    fresh = MIN_FRESH + (1 - MIN_FRESH) * 0.5 ** (age_h / HALF_LIFE_H[tab])
     m = row["metrics"] or {}
     eng = 1 + math.log10(1 + (m.get("score") or m.get("likes") or 0)) / 3
     q = (row["llm"] or {}).get("quality")
@@ -75,7 +78,8 @@ def base_score(row: dict, tab: str, as_of: datetime, prefs: dict | None = None) 
 
 def diversify(scored: list[tuple[float, dict]]) -> list[dict]:
     """Greedy re-rank: each repeat of an author costs 25%, of a source 10%."""
-    pool = sorted(scored, key=lambda x: x[0], reverse=True)[:400]
+    ordered = sorted(scored, key=lambda x: x[0], reverse=True)
+    pool, rest = ordered[:DIVERSIFY_TOP], ordered[DIVERSIFY_TOP:]
     by_author: dict[str, int] = {}
     by_source: dict[str, int] = {}
     out: list[dict] = []
@@ -91,7 +95,7 @@ def diversify(scored: list[tuple[float, dict]]) -> list[dict]:
         by_author[a] = by_author.get(a, 0) + 1
         by_source[r["source"]] = by_source.get(r["source"], 0) + 1
         out.append(r)
-    return out
+    return out + [r for _, r in rest]
 
 
 def rank(rows: list[dict], tab: str, as_of: datetime, prefs: dict | None = None) -> list[str]:
