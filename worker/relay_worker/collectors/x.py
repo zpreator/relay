@@ -47,6 +47,60 @@ def _unwrap(node: Any) -> dict:
     return node if isinstance(node, dict) else {}
 
 
+_TCO = re.compile(r"https://t\.co/\w+")
+
+
+def _modernize(obj: Any) -> Any:
+    """X's web app since about 2026-12-31 sends posts with `details`, `counts` and `*_entities` instead of
+    one `legacy` block. Rebuild `legacy` (on a copy), so the rest of this file reads both formats."""
+    if isinstance(obj, list):
+        return [_modernize(v) for v in obj]
+    if not isinstance(obj, dict):
+        return obj
+    node = {k: _modernize(v) for k, v in obj.items()}
+    details = node.get("details")
+    if not isinstance(details, dict) or "full_text" not in details:
+        return node
+    text, counts, old = details["full_text"] or "", node.get("counts") or {}, node.get("legacy") or {}
+    urls = node.get("url_entities") or []
+    media = []
+    for m in node.get("media_entities2") or []:
+        start, end = (m.get("indices") or [0, 0])[:2]
+        link = text[start:end]
+        media.append({**m, "url": link if _TCO.fullmatch(link) else None})
+    legacy = {
+        "full_text": text,
+        "entities": {"urls": urls, "media": media},
+        "extended_entities": {"media": media},
+        "favorite_count": counts.get("favorite_count"),
+        "reply_count": counts.get("reply_count"),
+        "retweet_count": counts.get("retweet_count"),
+    }
+    ms = details.get("created_at_ms")
+    if ms:
+        legacy["created_at"] = datetime.fromtimestamp(int(ms) / 1000, timezone.utc).strftime("%a %b %d %H:%M:%S %z %Y")
+    parent = (node.get("reply_to_results") or {}).get("rest_id")
+    if parent:
+        legacy["in_reply_to_status_id_str"] = str(parent)
+        user = ((node.get("reply_to_user_results") or {}).get("result")) or {}
+        legacy["in_reply_to_screen_name"] = (user.get("core") or {}).get("screen_name")
+    quoted = node.pop("quoted_tweet_results", None) or {}
+    if quoted:
+        node["quoted_status_result"] = quoted
+    permalink = dict(old.get("quoted_status_permalink") or {})
+    if quoted.get("rest_id") or permalink:
+        found = re.search(r"/status/(\d+)", permalink.get("expanded") or "")
+        legacy["quoted_status_id_str"] = str(quoted.get("rest_id") or (found.group(1) if found else "")) or None
+        # The quoted post's own short link is no longer labelled: it's the one nothing else accounts for.
+        known = {u.get("url") for u in urls} | {m["url"] for m in media}
+        permalink["url"] = next((u for u in reversed(_TCO.findall(text)) if u not in known), None)
+        legacy["quoted_status_permalink"] = permalink
+    if old.get("retweeted_status_results"):
+        legacy["retweeted_status_result"] = old["retweeted_status_results"]
+    node["legacy"] = legacy
+    return node
+
+
 def _is_tweet(node: dict) -> bool:
     legacy = node.get("legacy")
     return isinstance(legacy, dict) and "full_text" in legacy and bool(node.get("rest_id"))
@@ -200,7 +254,11 @@ class _XTimeline(Collector):
     operation = ""
 
     def wants(self, url: str) -> bool:
-        return "/i/api/graphql/" in url and f"/{self.operation}" in url
+        # x.com/i/api/graphql/<id>/HomeLatestTimeline until 2026-12-31; api.x.com/graphql/<id>/HomeLatestTimelineQuery since
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        return (host == "x.com" or host.endswith(".x.com")) and "/graphql/" in parts.path \
+            and parts.path.rsplit("/", 1)[-1].startswith(self.operation)
 
     def open_feed(self, page) -> None:
         page.goto(self.feed_url, wait_until="domcontentloaded")
@@ -237,6 +295,7 @@ class _XTimeline(Collector):
             self.skipped += capture.report()
 
     def parse(self, data: Any) -> list[Post]:
+        data = _modernize(data)
         # Every tweet in the response by id, nested ones included, so replies can find their parent.
         index: dict[str, dict] = {}
         for node, _ in walk(data):
@@ -250,7 +309,8 @@ class _XTimeline(Collector):
                 continue
             author, rel = _user(node)
             if self.name == "x":
-                found = "follow"
+                # The feed also shows the post a followed account replied to; its author may be a stranger.
+                found = "discovery" if rel.get("following") is False else "follow"
             else:
                 found = "follow" if rel.get("following") is True else "discovery" if rel.get("following") is False else "unknown"
             # A repost's own text is X's truncated "RT @user: ..."; show the original instead.
