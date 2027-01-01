@@ -656,6 +656,37 @@ def ingest(body: Ingest):
     return {"accepted": new, "duplicates": len(items) - new}
 
 
+class WFollowed(BaseModel):
+    handle: str = Field(min_length=1, max_length=200)
+    name: str | None = Field(default=None, max_length=200)
+    url: str | None = Field(default=None, max_length=2000)
+    kind: Literal["person", "page"] = "person"
+
+
+class Following(BaseModel):
+    source: Literal["x", "instagram", "linkedin", "strava"]
+    accounts: list[WFollowed] = Field(max_length=1000)
+
+
+@app.post("/api/worker/following", dependencies=[Depends(worker_auth)])
+def following(body: Following):
+    """Accounts the owner follows. Safe to resend: known ones are refreshed, and nothing is ever removed here."""
+    rows = {}
+    for a in body.accounts:
+        h = relay_settings.clean_handle(a.handle)
+        if h:
+            old = rows.get(h)  # a repeat without a name or link doesn't wipe the one that had it
+            rows[h] = (body.source, h, a.name or (old and old[2]), a.url or (old and old[3]), a.kind)
+    with db.pool.connection() as conn:
+        for row in rows.values():
+            conn.execute(
+                """INSERT INTO following (source, handle, name, url, kind) VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (source, handle) DO UPDATE SET name = COALESCE(EXCLUDED.name, following.name),
+                     url = COALESCE(EXCLUDED.url, following.url), kind = EXCLUDED.kind, last_seen = now()""", row)
+        total = conn.execute("SELECT count(*) AS n FROM following WHERE source = %s", (body.source,)).fetchone()["n"]
+    return {"received": len(rows), "total": total}
+
+
 @app.get("/api/worker/config", dependencies=[Depends(worker_auth)])
 def worker_config():
     """What the Windows collectors should follow, from the settings page."""

@@ -101,3 +101,15 @@ CREATE TABLE IF NOT EXISTS settings (
 ALTER TABLE items ADD COLUMN IF NOT EXISTS topics_at timestamptz;   -- when topic tagging ran
 ALTER TABLE items ADD COLUMN IF NOT EXISTS own boolean NOT NULL DEFAULT false;  -- your own activity (Strava)
 CREATE INDEX IF NOT EXISTS items_topics_todo ON items (fetched_at DESC) WHERE topics_at IS NULL;
+
+-- 2027-01-01: accounts the owner follows on each platform, read by the Windows worker
+CREATE TABLE IF NOT EXISTS following (
+  source      text NOT NULL,
+  handle      text NOT NULL,                 -- lower case, no @; the athlete id on Strava
+  name        text,
+  url         text,
+  kind        text NOT NULL DEFAULT 'person', -- person | page (companies, clubs)
+  first_seen  timestamptz NOT NULL DEFAULT now(),
+  last_seen   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source, handle)
+);
