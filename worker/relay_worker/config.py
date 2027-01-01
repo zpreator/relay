@@ -9,7 +9,7 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(r"C:\relay")
 ENV_VAR = "RELAY_CONFIG"
-DEFAULT_RUNS_PER_DAY = {"instagram": 2, "x": 4, "x-foryou": 3, "linkedin": 1, "reddit": 12, "strava": 8}
+DEFAULT_RUNS_PER_DAY = {"instagram": 2, "x": 4, "x-foryou": 0, "linkedin": 1, "reddit": 12, "strava": 8}
 
 
 class ConfigError(Exception):
@@ -28,6 +28,7 @@ class Config:
     # Collector runs per day; each run is spaced 24 h / n apart with +-jitter_min of random jitter.
     runs_per_day: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_RUNS_PER_DAY))
     jitter_min: float = 20.0
+    follow_only: bool = True  # keep only posts from accounts you follow (and your own); drop suggestions
     source: Path | None = None  # the file it was loaded from; None = built-in defaults
 
     @property
@@ -80,6 +81,7 @@ def load(explicit: str | None = None) -> Config:
     llm = data.get("llm", {})
     guard = data.get("guard", {})
     schedule = data.get("schedule", {})
+    collect = data.get("collect", {})
     runs = dict(DEFAULT_RUNS_PER_DAY)
     runs.update({k: float(v) for k, v in schedule.get("runs_per_day", {}).items()})
     return Config(
@@ -92,5 +94,6 @@ def load(explicit: str | None = None) -> Config:
         resume_after_min=float(guard.get("resume_after_min", 10)),
         runs_per_day=runs,
         jitter_min=float(schedule.get("jitter_min", 20)),
+        follow_only=bool(collect.get("follow_only", True)),
         source=path,
     )

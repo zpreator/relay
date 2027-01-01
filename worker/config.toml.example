@@ -23,6 +23,10 @@ gpu_busy_percent = 70
 # Resume this many minutes after the last sign of a game.
 resume_after_min = 10
 
+[collect]
+# Keep only posts from accounts you follow, and your own; suggested posts are dropped.
+follow_only = true
+
 [schedule]
 # Runs per day for each collector (0 turns it off); each run is jittered by +-jitter_min minutes.
 jitter_min = 20
@@ -30,7 +34,7 @@ jitter_min = 20
 [schedule.runs_per_day]
 instagram = 2
 x = 4
-x-foryou = 3
+x-foryou = 0
 linkedin = 1
 reddit = 12
 strava = 8

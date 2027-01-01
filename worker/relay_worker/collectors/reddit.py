@@ -4,7 +4,7 @@ browser session (context.request shares the profile's cookies). No API key, no p
 Per run, at most MAX_REQUESTS listing requests, at least 2 s apart:
 - /api/me.json first, to check the session is signed in;
 - the home feed (/best.json) and each followed subreddit's hot list, sent as found_via "follow";
-- r/popular, sent as discovery.
+- r/popular, sent as discovery, only when follow_only is off.
 Subreddits and avoided topics come from the server's settings page (GET /api/worker/config).
 Topic search isn't used: Reddit answers /search.json with HTTP 403 for a signed-in browser session
 (seen on every attempt on 2026-12-26).
@@ -65,13 +65,13 @@ class RedditFeed(Collector):
 
     # ------------------------------------------------------------------ planning
 
-    def plan(self, settings: dict) -> list[tuple[str, str]]:
+    def plan(self, settings: dict, follow_only: bool = False) -> list[tuple[str, str]]:
         """(url, found_via) for this run, within MAX_REQUESTS - 1 (the sign-in check uses one)."""
         follow = [(f"{BASE}/best.json?limit=50&raw_json=1", "follow")]
         subs = [s for s in settings.get("subreddits") or [] if re.fullmatch(r"[A-Za-z0-9_]{2,21}", s)]
         random.shuffle(subs)  # over the cap, a different subset each run
         follow += [(f"{BASE}/r/{s}/hot.json?limit=25&raw_json=1", "follow") for s in subs]
-        discover = [(f"{BASE}/r/popular.json?limit=25&raw_json=1", "discovery")]
+        discover = [] if follow_only else [(f"{BASE}/r/popular.json?limit=25&raw_json=1", "discovery")]
         budget = MAX_REQUESTS - 1
         keep = follow[: max(1, budget - len(discover))]
         return keep + discover[: budget - len(keep)]
@@ -143,7 +143,7 @@ class RedditFeed(Collector):
                 failure_dir: Path | None = None) -> list[Post]:
         settings = self._settings(cfg)
         avoid = list(settings.get("topics_avoid") or [])
-        plan = self.plan(settings)
+        plan = self.plan(settings, cfg.follow_only)
         posts: dict[str, Post] = {}
         self.skipped: list[str] = []
         with open_profile(cfg, headless=True) as context:
