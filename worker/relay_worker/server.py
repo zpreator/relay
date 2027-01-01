@@ -108,6 +108,15 @@ class WorkerAPI:
         """What to follow, from the settings page: subreddits, people, topics_follow, topics_avoid."""
         return self._call("GET", "/api/worker/config") or {}
 
+    def send_following(self, source: str, accounts: list[dict]) -> dict:
+        """Accounts the owner follows; safe to resend, and the server never removes any."""
+        received, total = 0, 0
+        for i in range(0, len(accounts), 1000):
+            out = self._call("POST", "/api/worker/following", json={"source": source, "accounts": accounts[i:i + 1000]})
+            received += out.get("received", 0)
+            total = out.get("total", 0)
+        return {"received": received, "total": total}
+
     def ingest(self, source: str, items: list[dict]) -> dict:
         total = {"accepted": 0, "duplicates": 0}
         for i in range(0, len(items), 200):

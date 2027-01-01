@@ -16,6 +16,16 @@ def run_once(cfg, args) -> int:
         from .guard import run_once
 
         return run_once(cfg)
+    if args.job == "following":
+        from .following import SITES, run
+
+        if args.site not in SITES:
+            print(f"Which site? once following <{' | '.join(SITES)}> [--dry-run]", file=sys.stderr)
+            return 2
+        return run(cfg, args.site, args.dry_run)
+    if args.site:
+        print(f"'{args.job}' takes no site.", file=sys.stderr)
+        return 2
     from .collectors import COLLECTORS
 
     if args.job in COLLECTORS:
@@ -70,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         handler=run_login
     )
     once = sub.add_parser("once", help="run one job once")
-    once.add_argument("job", help="export-cookies | guard | instagram | x | x-foryou | linkedin | reddit | strava")
+    once.add_argument("job", help="export-cookies | guard | instagram | x | x-foryou | linkedin | reddit | strava | following <site>")
+    once.add_argument("site", nargs="?", help="following only: x | instagram | linkedin | strava")
     once.add_argument("--dry-run", action="store_true",
                       help="collectors: write JSON to logs\\dryrun\\ and send nothing (default: send to the server)")
     once.set_defaults(handler=run_once)

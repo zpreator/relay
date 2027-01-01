@@ -62,9 +62,16 @@ downloaded, Reddit skips `r/popular`, and X For You is off.
 | --- | --- | --- |
 | `instagram` | Home feed: JSON embedded in the page, then `/api/graphql` pages | 60 |
 | `x` / `x-foryou` | `HomeLatestTimeline` / `HomeTimeline` GraphQL (both the format before and after X's new web app of 2026-12-31); quoted and reposted tweets stay inside their post | 150 / 100 |
-| `linkedin` | Page markup (`data-view-name` elements): LinkedIn's web app sends no feed JSON. Times come from "8h •" labels, so they are approximate; text behind "…more" may be cut short; post URLs only when the page carries an activity id | 80 |
+| `linkedin` | Page markup (feed cards and their screen-reader labels): LinkedIn's web app sends no feed JSON. Ids, links and times come from the post id encoded in each card; text behind "…more" may be cut short | 80 |
 | `reddit` | Reddit's own JSON listings, fetched through the signed-in browser (no scrolling, no API key): home feed and each subreddit from the settings page, plus `r/popular` as discovery (Reddit refuses topic search to a browser session). Skips stickied, NSFW, promoted and avoided-topic posts. At most 40 requests per run, 2 s apart; every 2 hours | 25 per listing |
 | `strava` | Friends' activities from the dashboard's following feed (the same JSON the page loads when you scroll, read from the top, up to 4 pages), with distance, moving time, elevation, kudos and photos; plus your own activities from the last 30 days (training page JSON) sent as `self`, which count toward goals. Never gives kudos, comments or follows; every 3 hours | 4 feed pages, 3 training pages |
+
+## Following lists
+
+`once following <x | instagram | linkedin | strava> [--dry-run]` reads the accounts you follow and sends them to
+`/api/worker/following`. It runs only when asked, one site per run, up to 3,000 accounts, and prints the number read
+next to the count the site shows. It never clicks inside a list, where the buttons unfollow people. A dry run sends
+nothing and writes the list to `logs\dryrun\`; names never go to `worker.log`.
 
 ## The worker loop and the scheduled task
 

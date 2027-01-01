@@ -1,6 +1,6 @@
 """LinkedIn home feed.
 
-LinkedIn's current web app (seen 2026-12-01) renders the feed into the page with no feed JSON, so
+LinkedIn's web app renders the feed into the page with no feed JSON, so
 posts are read from the page markup (from_page). The Voyager JSON parser stays for any feed JSON
 that does arrive: posts there sit in an `included` list as entities with a `commentary`.
 Time comes from the activity id when one is present (its top 41 bits are ms since the Unix epoch),
@@ -9,6 +9,7 @@ otherwise from the "8h •" label, which makes it approximate.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 import time
@@ -40,44 +41,71 @@ def _images(update: dict) -> list[dict[str, Any]]:
     return out
 
 
-# LinkedIn's current web app renders the feed into the page (no feed JSON), marking parts with
-# data-view-name. This runs in the page and returns plain fields; nothing is clicked.
+# LinkedIn renders the feed into the page (no feed JSON). Since early December 2026 the data-view-name markers
+# are gone; posts are list items named "update-card-focus...", and labels written for screen readers carry
+# the rest. This runs in the page and returns plain fields; nothing is clicked.
 _DOM_JS = r"""
-() => Array.from(document.querySelectorAll('[data-view-name="feed-full-update"]'), u => {
-  const q = (sel) => u.querySelector(sel);
-  const actor = q('a[data-view-name="feed-actor"]');
-  const lines = actor ? actor.innerText.split('\n').map(s => s.trim()).filter(Boolean) : [];
-  const body = q('[data-view-name="feed-commentary"] [data-testid="expandable-text-box"]')
-            || q('[data-view-name="feed-commentary"]');
-  let text = null;
-  if (body) {
-    const c = body.cloneNode(true);
-    c.querySelectorAll('button').forEach(b => b.remove());  // drop the "…more" toggle
-    text = c.textContent.replace(/[ \t]+\n/g, '\n').trim();
-  }
-  const celebration = q('[data-view-name="feed-celebrations-update-detail"]');
-  const all = u.innerText;
-  const age = all.match(/(?:^|\n)\s*(\d+)\s*(s|m|h|d|w|mo|yr|y)\s*•/);
-  const images = Array.from(u.querySelectorAll('[data-view-name="feed-update-image"] img, [data-view-name="image"] img'), i => ({
+() => Array.from(document.querySelectorAll('[role="listitem"][componentkey^="update-card-focus"]'), u => {
+  const comments = '[data-testid*="commentList"], [componentkey*="commentList"]';
+  const own = (sel) => Array.from(u.querySelectorAll(sel)).filter(e => !e.closest(comments));
+  const labels = own('[aria-label]').map(e => e.getAttribute('aria-label'));
+  const by = labels.map(l => l.match(/post by (.+)$/)).find(Boolean);
+  if (!by) return null;  // job suggestions, "recommended for you", ads without an author
+  const name = by[1].trim();
+  const plain = (e) => (e.textContent || '').replace(/\s+/g, ' ').trim();
+  const actor = own('a[href*="/in/"], a[href*="/company/"], a[href*="/school/"], a[href*="/showcase/"]')
+    .find(a => plain(a).startsWith(name) || (a.getAttribute('aria-label') || '').startsWith(name));
+  const texts = own('[data-testid="expandable-text-box"]').map(b => {
+    const c = b.cloneNode(true);
+    c.querySelectorAll('button').forEach(x => x.remove());  // drop the "…more" toggle
+    c.querySelectorAll('br').forEach(x => x.replaceWith('\n'));
+    return c.textContent.replace(/[ \t]+\n/g, '\n').trim();
+  }).filter(Boolean);
+  const lines = own('p').map(plain);
+  const age = lines.map(l => l.match(/^(\d+)\s*(s|m|h|d|w|mo|yr|y)\s*•/)).find(Boolean);
+  const pic = (src) => /\/image\/(?:sync\/)?v2\//.test(src) && !/profile-|company-logo|videocover|InFeedBackground/.test(src);
+  const images = own('img').filter(i => pic(i.src)).map(i => ({
       type: 'image', url: i.currentSrc || i.src, w: i.naturalWidth || null, h: i.naturalHeight || null }));
-  const videos = Array.from(u.querySelectorAll('video'), v => {
-      const poster = v.getAttribute('poster') || (v.parentElement && v.parentElement.querySelector('img') ? v.parentElement.querySelector('img').src : null);
-      return { type: 'video', url: null, poster };
+  const videos = own('video').map(v => {
+      const cover = own('img').find(i => /videocover|\/playlist\/vid\//.test(i.src));
+      return { type: 'video', url: null, poster: v.getAttribute('poster') || (cover ? cover.src : null) };
   });
+  const tool = Array.from(u.querySelectorAll('[id*="-replaceableCommentTools"]'), e => e.id.split('-replaceableCommentTools')[0])[0];
+  const actorAt = lines.findIndex(l => l.startsWith(name));
   return {
     actor_href: actor ? actor.getAttribute('href') : null,
-    actor_name: lines.length ? lines[0] : null,
-    sub: lines.join(' | '),
-    text: text || (celebration ? celebration.innerText.trim() : null),
+    actor_name: name,
+    text: texts.join('\n\n') || null,
     age: age ? [parseInt(age[1]), age[2]] : null,
     images, videos,
-    header: (q('[data-view-name="feed-header-text"]') || {}).innerText || '',
-    can_follow: !!q('[data-view-name="edge-creation-follow-action"]'),
-    promoted: /(^|\n)\s*Promoted\s*(\n|$)/.test(all),
-    urn: (u.innerHTML.match(/urn:li:activity:(\d+)/) || [])[1] || null,
+    header: actorAt > 0 ? lines.slice(0, actorAt).join(' ') : '',  // "Jane Doe likes this"
+    can_follow: labels.includes('Follow ' + name),
+    promoted: lines.some(l => /^Promoted( by |$)/.test(l)),
+    key: tool || null,
   };
-})
+}).filter(Boolean)
 """
+
+
+def post_urn(key: str | None) -> tuple[str, int] | None:
+    """LinkedIn names a post's comment box after its id: base64 of a small protobuf message whose field is
+    1 for an activity or 2 for a ugcPost, holding the id as a zigzag varint. Returns (kind, id)."""
+    try:
+        raw = base64.b64decode((key or "") + "=" * (-len(key or "") % 4))
+        kind = {0x0A: "activity", 0x12: "ugcPost"}[raw[0]]
+        if raw[2] != 0x08:
+            return None
+        value = shift = 0
+        for c in raw[3:]:
+            value |= (c & 0x7F) << shift
+            shift += 7
+            if c < 0x80:
+                break
+    except (ValueError, KeyError, IndexError):
+        return None
+    number = value >> 1
+    return (kind, number) if value % 2 == 0 and len(str(number)) == 19 else None
+
 
 _AGE_S = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400, "mo": 30 * 86400, "yr": 365 * 86400, "y": 365 * 86400}
 
@@ -100,11 +128,12 @@ class LinkedInFeed(Collector):
         for u in page.evaluate(_DOM_JS):
             if u["promoted"] or not (u["text"] or u["images"] or u["videos"]):
                 continue
-            handle = re.search(r"/(?:in|company)/([^/?]+)", u["actor_href"] or "")
+            handle = re.search(r"/(?:in|company|school|showcase)/([^/?]+)", u["actor_href"] or "")
             name = (u["actor_name"] or "").split("•")[0].strip() or None
-            if u["urn"]:
-                ext = u["urn"]
-                posted = iso_from_unix((int(u["urn"]) >> 22) / 1000)
+            urn = post_urn(u["key"])
+            if urn:
+                ext = str(urn[1])
+                posted = iso_from_unix((urn[1] >> 22) / 1000)
             else:
                 # No id in the page: key on author + text, and date it from "8h •" (approximate).
                 key = f"{handle.group(1) if handle else name}|{(u['text'] or '')[:300]}"
@@ -113,7 +142,7 @@ class LinkedInFeed(Collector):
             posts.append(Post(
                 source="linkedin",
                 external_id=ext,
-                url=f"https://www.linkedin.com/feed/update/urn:li:activity:{u['urn']}/" if u["urn"] else None,
+                url=f"https://www.linkedin.com/feed/update/urn:li:{urn[0]}:{urn[1]}/" if urn else None,
                 author={"name": name, "handle": handle.group(1) if handle else None},
                 text=u["text"],
                 posted_at=posted,

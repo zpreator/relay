@@ -14,6 +14,7 @@ from .base import Collector, Post, is_private, walk
 _STATIC = (".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".woff", ".woff2", ".ico", ".webp", ".mp4", ".m4s", ".m3u8", ".ts")
 # Never captured, even in a dry run: direct messages, chat, calls and notifications.
 _PRIVATE_URL = re.compile(r"dm_|/dm|direct|messag|chat|inbox|conversation|notification|call|account|settings|auth", re.I)
+_PRIVATE_QUERY = re.compile(r"messag|mailbox|inbox|conversation", re.I)
 _IDS_JS = """() => [...new Set([...document.querySelectorAll('article a[href*="/status/"]')]
   .map(a => (a.getAttribute('href').match(/\\/status\\/(\\d{15,})/) || [])[1]).filter(Boolean))]"""
 
@@ -197,8 +198,9 @@ class _Capture:
     A body is saved only if it contains the id of a post visible in the feed; for everything else only
     the host and path are noted. Message, chat, notification and account URLs are ignored entirely."""
 
-    def __init__(self, page, folder: Path):
+    def __init__(self, page, folder: Path, ids_js: str = _IDS_JS, domain: str = "x.com", need: int = 1):
         self.page, self.folder = page, folder
+        self.ids_js, self.domain, self.need = ids_js, domain, need  # need: ids a body must contain to be saved
         self.finished: list = []
         self.unmatched: list[tuple[str, str]] = []  # (host + path, body), retried once more posts are on screen
         self.saved: list[str] = []
@@ -207,8 +209,8 @@ class _Capture:
     def _on_finished(self, request) -> None:
         parts = urlsplit(request.url)
         host = parts.hostname or ""
-        if (host == "x.com" or host.endswith(".x.com")) and not parts.path.lower().endswith(_STATIC) \
-                and not _PRIVATE_URL.search(parts.path):
+        if (host == self.domain or host.endswith("." + self.domain)) and not parts.path.lower().endswith(_STATIC) \
+                and not _PRIVATE_URL.search(parts.path) and not _PRIVATE_QUERY.search(parts.query):
             self.finished.append(request)
 
     def save(self) -> None:
@@ -219,10 +221,10 @@ class _Capture:
                 self.unmatched.append((f"{parts.hostname}{parts.path}", request.response().text()))
             except Exception:
                 continue  # no body, or no longer available
-        ids = self.page.evaluate(_IDS_JS)
+        ids = self.page.evaluate(self.ids_js)
         left = []
         for where, body in self.unmatched:
-            if not any(i in body for i in ids):
+            if sum(i in body for i in ids) < self.need:
                 left.append((where, body))
                 continue
             try:
