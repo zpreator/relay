@@ -63,7 +63,7 @@ WHERE (%(tab)s = ANY(tabs)
   AND COALESCE((llm->>'slop')::boolean, false) = false
   AND COALESCE(lang, 'und') IN ('en', 'und')
 ORDER BY posted_at DESC
-LIMIT 1500
+LIMIT 10000
 """
 
 # Shorts: newest first. Unwatched shorts that arrived since your last session come first, then a
