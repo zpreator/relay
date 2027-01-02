@@ -16,6 +16,12 @@ export function safeSrc(u) {
   return safeUrl(u) === '#' ? '' : u;
 }
 
+/** A photo's (or video poster's) address: the small copy when the server has one. `n` = photos in the grid. */
+export function imageSrc(m, n = 1) {
+  const full = safeSrc(m.type === 'video' ? m.poster : m.url);
+  return m.thumb ? `${safeSrc(m.thumb)}?w=${n > 1 ? 640 : 1080}` : full;
+}
+
 export function host(u) {
   try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; }
 }

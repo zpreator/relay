@@ -113,3 +113,11 @@ CREATE TABLE IF NOT EXISTS following (
   last_seen   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (source, handle)
 );
+
+-- 2027-01-01: comment threads read by the Windows worker (Reddit), flattened in reading order with a depth
+CREATE TABLE IF NOT EXISTS comments (
+  item_id     text PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  total       integer NOT NULL DEFAULT 0,    -- what the site says, more than we hold on big threads
+  thread      jsonb NOT NULL DEFAULT '[]',   -- [{id, author, text, score, posted_at, depth}]
+  fetched_at  timestamptz NOT NULL DEFAULT now()
+);

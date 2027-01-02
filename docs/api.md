@@ -3,13 +3,17 @@
 All endpoints are same-origin under `/api`, behind Cloudflare Access (cookie auth, no in-app login).
 Times are ISO 8601 UTC. Media is served by the backend under `/media/...` (range requests for video).
 
-## GET /api/feed?tab=&cursor=&limit=
+## GET /api/feed?tab=&cursor=&limit=&source=&heads=
 `tab`: `mixed | shorts | personal | news | sports | tech`. Returns ranked items, best first.
 
 ```json
 { "items": [Item], "next_cursor": "opaque-string-or-null" }
 ```
 `next_cursor: null` means caught up (UI shows END OF TRANSMISSION).
+`source` returns only that source's posts (send it again with its cursor). `heads=N` adds
+`"sources": [{source, count, items: [first N], next_cursor}]` so the app can switch sources instantly.
+
+`GET /api/thumb/<name>?w=640|1080` is a small WebP copy of a collected photo; `media[].thumb` holds its address.
 
 ### Item
 | field | type | notes |
@@ -23,8 +27,8 @@ Times are ISO 8601 UTC. Media is served by the backend under `/media/...` (range
 | `title` | string? | articles, reddit, HN, papers |
 | `text` | string? | plain text; no HTML |
 | `url` | string? | original post (http/https) |
-| `media` | `[{type: "image"\|"video", url, poster?, alt?, w?, h?}]` | |
-| `metrics` | `{likes?, comments?, reposts?, score?}` | |
+| `media` | `[{type: "image"\|"video", url, thumb?, poster?, alt?, w?, h?, role?}]` | `role: "map"` is a Strava route map |
+| `metrics` | `{likes?, comments?, reposts?, score?}` | Strava adds `sport, distance_m, moving_s, elev_m, location, highlight`; only `highlight: true` is shown |
 | `discovery` | bool | not from a followed account |
 | `llm` | `{quality?: 1-5, summary?, why?, tags?: string[]}` | from the ranking worker |
 | `event` | `{label}` | kind=event, e.g. `ENGAGEMENT`, `NEW ROLE` |

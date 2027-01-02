@@ -1,8 +1,8 @@
 // Relay service worker: app shell offline, network-first API, cached fonts.
-const VERSION = 'relay-v9';
+const VERSION = 'relay-v10';
 const SHELL = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
-  'js/app.js', 'js/api.js', 'js/config.js', 'js/mock.js', 'js/render.js', 'js/shorts.js', 'js/util.js', 'js/settings.js',
+  'js/app.js', 'js/api.js', 'js/config.js', 'js/mock.js', 'js/render.js', 'js/preload.js', 'js/shorts.js', 'js/util.js', 'js/settings.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

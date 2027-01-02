@@ -9,3 +9,4 @@ tzdata==2024.2
 trafilatura==2.0.0
 langdetect==1.0.9
 anthropic==2.25.0
+pillow==11.0.0
