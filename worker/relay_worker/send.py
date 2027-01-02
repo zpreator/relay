@@ -165,7 +165,8 @@ class MediaUploader:
             else:
                 image = self._one(context, m.get("url"), "image")
                 if image:
-                    out.append({"type": "image", "url": image, "w": m.get("w"), "h": m.get("h")})
+                    out.append({"type": "image", "url": image, "w": m.get("w"), "h": m.get("h"),
+                                **({"role": m["role"]} if m.get("role") else {})})
         return out[:20]
 
 
@@ -242,10 +243,21 @@ def run_collector(cfg: Config, collector: Collector, api: WorkerAPI) -> RunResul
     elif code == 0:
         state, note, code = "stale", "NO POSTS", 5
 
+    comments = ""
+    if getattr(collector, "threads", None):
+        try:
+            stored = api.send_comments(collector.source, collector.threads)
+            collector.threads_sent(cfg)
+            comments = f"; comments for {stored} posts"
+        except ServerError as e:  # the posts are in; the next run reads these threads again
+            comments = f"; comments not sent ({e})"
+
     save_run(cfg, name, state, note, result["accepted"])
     took = time.monotonic() - started
     summary = (f"{name}: {len(items)} posts in {took:.0f} s; server accepted {result['accepted']} new, "
                f"{result['duplicates']} already known; media uploaded {uploader.uploaded}, failed {uploader.failed}"
+               + comments
+               + (f"; left out {collector.ordinary} ordinary activities" if getattr(collector, "ordinary", 0) else "")
                + (f"; left out {len(collector.dropped)} suggested" if getattr(collector, "dropped", None) else "")
                + (f"; state {state.upper()} ({note})" if note else "")
                + (f"; {detail}" if detail else "")

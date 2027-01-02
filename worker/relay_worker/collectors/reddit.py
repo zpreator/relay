@@ -8,6 +8,9 @@ Per run, at most MAX_REQUESTS listing requests, at least 2 s apart:
 Subreddits and avoided topics come from the server's settings page (GET /api/worker/config).
 Topic search isn't used: Reddit answers /search.json with HTTP 403 for a signed-in browser session
 (seen on every attempt on 2026-12-26).
+- after the listings, the comment threads (/comments/<id>.json) of up to MAX_THREADS of the posts just found:
+  ones never read first, then ones whose comment count has grown by half. What was read is remembered in
+  state\\reddit-comments.json. Reddit refuses these to anyone not signed in, so the server can't fetch them.
 Stickied, NSFW and promoted posts are skipped, and so is anything matching an avoided topic.
 """
 
@@ -26,10 +29,54 @@ from .base import Collector, LoginNeeded, Post, RateLimited, iso_from_unix, fit
 
 BASE = "https://www.reddit.com"
 MAX_REQUESTS = 40
+MAX_THREADS = 40  # comment threads per run
+MAX_COMMENTS = 200  # kept per thread, in the order Reddit shows them
+MAX_DEPTH = 6
 
 
 def _clean(url: str | None) -> str | None:
     return url.replace("&amp;", "&") if url else url  # raw_json=1 should already do this
+
+
+def parse_thread(data: Any) -> list[dict[str, Any]]:
+    """A thread as a flat list in reading order, each comment with its depth (0 = answers the post)."""
+    out: list[dict[str, Any]] = []
+
+    def walk(listing: Any, depth: int) -> None:
+        children = ((listing or {}).get("data") or {}).get("children") or [] if isinstance(listing, dict) else []
+        for child in children:
+            c = child.get("data") or {}
+            if child.get("kind") != "t1" or len(out) >= MAX_COMMENTS:
+                continue  # "more" stubs hold only ids
+            if depth == 0 and c.get("stickied"):
+                continue  # moderator notices
+            replies = c.get("replies") if isinstance(c.get("replies"), dict) else None
+            text = (c.get("body") or "").strip()
+            gone = text in ("", "[deleted]", "[removed]")
+            if gone and not replies:
+                continue
+            out.append({
+                "id": str(c.get("id") or ""), "author": None if c.get("author") in (None, "[deleted]") else f"u/{c['author']}",
+                "text": ("[deleted]" if gone else text)[:10000],
+                "score": None if c.get("score_hidden") or gone else c.get("score"),
+                "posted_at": iso_from_unix(c.get("created_utc")), "depth": depth,
+            })
+            if depth < MAX_DEPTH:
+                walk(replies, depth + 1)
+
+    if isinstance(data, list) and len(data) == 2:
+        walk(data[1], 0)
+    return out
+
+
+def pick_threads(posts: list[Post], read: dict[str, int]) -> list[Post]:
+    """Posts whose comments to read this run: never read first (busiest first), then the ones that grew most."""
+    def count(p: Post) -> int:
+        return p.metrics.get("comments") or 0
+    new = sorted((p for p in posts if p.external_id not in read and count(p)), key=count, reverse=True)
+    grown = sorted((p for p in posts if p.external_id in read and count(p) >= max(5, read[p.external_id] * 1.5)),
+                   key=lambda p: count(p) / max(1, read[p.external_id]), reverse=True)
+    return (new + grown)[:MAX_THREADS]
 
 
 def _media(d: dict) -> list[dict[str, Any]]:
@@ -66,6 +113,7 @@ class RedditFeed(Collector):
 
     def __init__(self, settings: dict | None = None):
         self.settings = settings  # None: fetched from the server at collect time
+        self.threads: list[dict] = []  # comment threads read this run, sent after the posts
 
     # ------------------------------------------------------------------ planning
 
@@ -143,6 +191,42 @@ class RedditFeed(Collector):
         except Exception:
             return None  # an HTML page instead of JSON (e.g. a block page): skip it
 
+    @staticmethod
+    def _read_file(cfg: Config) -> Path:
+        return cfg.state_dir / "reddit-comments.json"
+
+    def read_threads(self, cfg: Config, context, posts: list[Post], snapshot_dir: Path | None) -> None:
+        self.threads = []
+        try:
+            read = json.loads(self._read_file(cfg).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            read = {}
+        for n, p in enumerate(pick_threads(posts, read), start=1):
+            time.sleep(random.uniform(*self.request_gap_s))
+            data = self._get(context, f"{BASE}/comments/{p.external_id.removeprefix('t3_')}.json"
+                                      f"?limit={MAX_COMMENTS}&depth={MAX_DEPTH + 1}&sort=confidence&raw_json=1")
+            if data is None:
+                continue
+            if snapshot_dir is not None and n <= 3:
+                snapshot_dir.mkdir(parents=True, exist_ok=True)
+                (snapshot_dir / f"comments-{n:03d}.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            self.threads.append({"external_id": p.external_id, "total": p.metrics.get("comments") or 0,
+                                 "comments": parse_thread(data)})
+
+    def threads_sent(self, cfg: Config) -> None:
+        """Remember what the server now has, so the next run reads other threads."""
+        try:
+            read = json.loads(self._read_file(cfg).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            read = {}
+        for t in self.threads:
+            read.pop(t["external_id"], None)  # newest last
+            read[t["external_id"]] = t["total"]
+        cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._read_file(cfg).with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(list(read.items())[-5000:])), encoding="utf-8")
+        tmp.replace(self._read_file(cfg))
+
     def collect(self, cfg: Config, snapshot_dir: Path | None = None, on_done=None,
                 failure_dir: Path | None = None) -> list[Post]:
         settings = self._settings(cfg)
@@ -164,6 +248,10 @@ class RedditFeed(Collector):
                 for p in self.parse(data, via, avoid):
                     posts.setdefault(p.external_id, p)  # followed beats discovery: follow URLs come first
             result = sorted(posts.values(), key=lambda p: p.posted_at or "", reverse=True)[: self.max_posts]
+            try:
+                self.read_threads(cfg, context, result, snapshot_dir)
+            except RateLimited:  # keep the posts; the next run tries the comments again
+                self.skipped.append("comments (Reddit asked to slow down)")
             if on_done is not None:
                 on_done(context, result)
         return result

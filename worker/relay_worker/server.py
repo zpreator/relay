@@ -117,6 +117,14 @@ class WorkerAPI:
             total = out.get("total", 0)
         return {"received": received, "total": total}
 
+    def send_comments(self, source: str, threads: list[dict]) -> int:
+        """Comment threads for posts already ingested. Returns how many the server stored."""
+        stored = 0
+        for i in range(0, len(threads), 20):
+            out = self._call("POST", "/api/worker/comments", json={"source": source, "threads": threads[i:i + 20]})
+            stored += out.get("stored", 0)
+        return stored
+
     def ingest(self, source: str, items: list[dict]) -> dict:
         total = {"accepted": 0, "duplicates": 0}
         for i in range(0, len(items), 200):
