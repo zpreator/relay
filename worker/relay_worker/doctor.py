@@ -107,6 +107,8 @@ def check_token(cfg: Config) -> Result:
     except TokenUnavailable as e:
         if "not readable" in str(e):
             return Result("token", WARN, f"{e} ({getpass.getuser()}); run doctor as the relay user")
+        if "write it again" in str(e):
+            return Result("token", FAIL, str(e))
         return Result("token", WARN, f"{e}; the server session generates it")
     return Result("token", OK, f"{cfg.token_file} present")
 
@@ -117,14 +119,16 @@ def check_server(cfg: Config) -> Result:
     import httpx
 
     try:
-        r = httpx.get(cfg.server_url + "/", timeout=cfg.server_timeout_s)
+        r = httpx.get(cfg.server_url + "/api/health", timeout=cfg.server_timeout_s)
     except httpx.ConnectError:
         return Result("server", WARN, f"server not built yet (nothing listening at {cfg.server_url})")
     except httpx.TimeoutException:
         return Result("server", WARN, f"server not built yet ({cfg.server_url} timed out)")
     except httpx.HTTPError as e:
         return Result("server", FAIL, f"{cfg.server_url}: {type(e).__name__}")
-    return Result("server", OK, f"{cfg.server_url} answered HTTP {r.status_code}")
+    if r.status_code != 200:
+        return Result("server", FAIL, f"{cfg.server_url}/api/health answered HTTP {r.status_code}")
+    return Result("server", OK, f"{cfg.server_url}/api/health ok")
 
 
 def run(cfg: Config) -> int:

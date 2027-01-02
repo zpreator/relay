@@ -16,8 +16,9 @@ def run_once(cfg, args) -> int:
 
     if args.job in COLLECTORS:
         if not args.dry_run:
-            print("Only --dry-run exists so far; sending to the server comes in build step 7.", file=sys.stderr)
-            return 2
+            from .send import run_send
+
+            return run_send(cfg, COLLECTORS[args.job]())
         from .browser import WrongUser
         from .collectors.base import run_dry
 
@@ -49,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     once = sub.add_parser("once", help="run one job once")
     once.add_argument("job", help="export-cookies | instagram | x | x-foryou | linkedin (guard comes in step 4)")
-    once.add_argument("--dry-run", action="store_true", help="collectors: write JSON to logs\\dryrun\\, send nothing")
+    once.add_argument("--dry-run", action="store_true",
+                      help="collectors: write JSON to logs\\dryrun\\ and send nothing (default: send to the server)")
     once.set_defaults(handler=run_once)
     sub.add_parser("run", help="run the worker loop").set_defaults(handler=not_built("7"))
 
