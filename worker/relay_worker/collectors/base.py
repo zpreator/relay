@@ -339,6 +339,10 @@ def run_dry(cfg: Config, collector: Collector) -> int:
               f"pop-ups closed {st['popups_closed']}")
     if getattr(collector, "dropped", None):
         print(f"  left out {len(collector.dropped)} suggested posts (follow_only)")
+    if getattr(collector, "ordinary", 0):
+        print(f"  left out {collector.ordinary} ordinary activities (indoors, no photos or a default name)")
+    if getattr(collector, "threads", None):
+        print(f"  read comments for {len(collector.threads)} posts, {sum(len(t['comments']) for t in collector.threads)} comments")
     for s in getattr(collector, "skipped", None) or []:
         print(f"  skipped {s}")
     for p in posts[:3]:

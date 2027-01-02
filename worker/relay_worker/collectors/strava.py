@@ -9,6 +9,11 @@ Where the data comes from (found in a probe snapshot, 2026-12-26):
 - The owner's own activities come from /athlete/training_activities (the training page's JSON, raw meters
   and seconds), sent as found_via "self" for the last 30 days. The server counts those toward goals.
 
+Only significant activities become posts: outdoors (a route map, not virtual or on a trainer), with photos, and
+named by the person rather than by Strava ("Morning Run"). They're sent with metrics.highlight. The owner's own
+activities are always sent, because the server counts them toward goals, but the training list doesn't say whether
+they have photos, so without highlight the server keeps them out of the feed.
+
 Read-only, like every collector: it opens pages, scrolls and reads JSON the site already serves to this
 session. It never gives kudos, comments or follows.
 """
@@ -41,11 +46,40 @@ _TO_M = {"miles": 1609.344, "mile": 1609.344, "kilometers": 1000.0, "kilometer":
 _TO_S = {"hour": 3600, "hours": 3600, "minute": 60, "minutes": 60, "second": 1, "seconds": 1}
 _UNIT = re.compile(r"([\d.,:]+)\s*<abbr[^>]*title='([^']+)'", re.I)
 _TAG = re.compile(r"<[^>]+>")
+# Names Strava gives an activity nobody named: a time of day and the sport ("Lunch Run", "Morning Gravel Ride").
+_DAYPART = re.compile(r"(?:early |late )?(?:morning|lunch|midday|noon|afternoon|evening|night)\s+(.+)", re.I)
+_SPORT_WORDS = {
+    "run", "trail", "ride", "gravel", "mountain", "bike", "e", "ebike", "electric", "virtual", "walk", "hike", "swim",
+    "open", "water", "pool", "ski", "alpine", "backcountry", "nordic", "roller", "snowboard", "snowshoe", "skate",
+    "ice", "inline", "weight", "training", "workout", "activity", "crossfit", "yoga", "pilates", "elliptical",
+    "stair", "stepper", "row", "rowing", "kayak", "kayaking", "canoe", "canoeing", "surf", "surfing", "kitesurf",
+    "windsurf", "sail", "golf", "rock", "climb", "climbing", "soccer", "tennis", "pickleball", "padel", "badminton",
+    "squash", "racquetball", "table", "hiit", "wheelchair", "handcycle", "velomobile", "skateboard", "stand", "up",
+    "paddling", "paddle", "treadmill", "track", "long", "race", "commute", "basketball", "volleyball", "cricket", "dance",
+}
 
 
 def sport(kind: str | None) -> str:
     k = (kind or "").replace(" ", "").lower()
     return _SPORT.get(k, k or "activity")
+
+
+def default_name(name: str | None) -> bool:
+    """True when the activity still has the name Strava (or nobody) gave it."""
+    name = (name or "").strip()
+    m = _DAYPART.fullmatch(name)
+    words = re.findall(r"[a-z]+", (m.group(1) if m else name).lower())
+    if m:
+        return bool(words) and all(w in _SPORT_WORDS for w in words) and not re.search(r"[^\w\s\-]", m.group(1))
+    return not name or (len(words) <= 2 and name.isascii() and bool(words) and all(w in _SPORT_WORDS for w in words))
+
+
+def significant(a: dict) -> bool:
+    """An outdoor activity with photos and a name of its own."""
+    shown = a.get("mapAndPhotos") or {}
+    outdoors = bool((shown.get("activityMap") or {}).get("url")) and not a.get("isVirtual") \
+        and "virtual" not in (a.get("type") or "").lower()
+    return outdoors and bool(shown.get("photoList")) and not default_name(a.get("activityName"))
 
 
 def _num(s: str) -> float | None:
@@ -130,6 +164,7 @@ class StravaFeed(Collector):
         self.cursor: dict | None = None
         self.has_more = False
         self.skipped: list[str] = []
+        self.ordinary = 0  # friends' activities left out as not significant
 
     def wants(self, url: str) -> bool:
         parts = urlsplit(url)
@@ -168,8 +203,9 @@ class StravaFeed(Collector):
                 self.skipped.append(f"feed entry of kind {e.get('entity')!r}")
                 continue
             a = e["activity"]
-            if a.get("ownedByCurrentAthlete"):
-                continue  # your own come from the training list, as "self"
+            if not significant(a):
+                self.ordinary += 0 if a.get("ownedByCurrentAthlete") else 1
+                continue  # your own still arrive from the training list, for goals
             if post := self.feed_activity(a):
                 out.append(post)
         return out
@@ -192,14 +228,20 @@ class StravaFeed(Collector):
         kc = a.get("kudosAndComments") or {}
         metrics["likes"] = int(kc.get("kudosCount") or 0)
         metrics["comments"] = len(kc.get("comments") or [])
+        metrics["highlight"] = True
+        if place := (a.get("timeAndLocation") or {}).get("location"):
+            metrics["location"] = place
+        shown = a.get("mapAndPhotos") or {}
+        route = {"type": "image", "role": "map", "url": shown["activityMap"]["url"]}
+        via = "self" if a.get("ownedByCurrentAthlete") else "follow"
         suggested = a.get("activitySuggestionType") or a.get("activityContextHeader")
         return Post(
             source=self.source, external_id=aid, url=f"{BASE}/activities/{aid}",
             author={"name": ath.get("athleteName"), "handle": str(ath.get("athleteId") or "") or None},
             title=a.get("activityName"), text=plain(a.get("description")),
             posted_at=_iso(a.get("startDate")),
-            media=_photos((a.get("mapAndPhotos") or {}).get("photoList")),
-            metrics=metrics, found_via="discovery" if suggested else "follow",
+            media=[route, *_photos(shown.get("photoList"))][:20],
+            metrics=metrics, found_via="discovery" if suggested else via,
         )
 
     def parse_own(self, models: list) -> list[Post]:
