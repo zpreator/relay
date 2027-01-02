@@ -1,5 +1,7 @@
 import { api, MOCK } from './api.js';
 import { renderItem, renderStrip, srcLabel, renderDetail, renderComments } from './render.js';
+import { CONFIG } from './config.js';
+import { preload } from './preload.js';
 import { Shorts } from './shorts.js';
 import { SettingsPage } from './settings.js';
 import { esc, ago, hhmm, store, radarSvg } from './util.js';
@@ -75,20 +77,25 @@ setInterval(flushSeen, 5000);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && flushSeen());
 
 /* ---------------- feedback ---------------- */
+// What you've acted on, so a card keeps its state when a source button or tab redraws the list.
+const marks = { kept: new Set(), dropped: new Set(), muted: new Set() };
 function handleAction(kind, card, btn) {
   const id = card.dataset.id;
   if (kind === 'up') {
     const on = btn.getAttribute('aria-pressed') !== 'true';
     btn.setAttribute('aria-pressed', String(on));
+    marks.kept[on ? 'add' : 'delete'](id);
     api.feedback(id, on ? 'up' : 'unup').catch(() => toast('FEEDBACK NOT SAVED'));
     if (on) toast('SIGNAL KEPT · RANKING UPDATED');
   } else if (kind === 'down') {
     api.feedback(id, 'down').catch(() => toast('FEEDBACK NOT SAVED'));
     if (card.classList.contains('short')) { toast('SHORT DROPPED'); return; }
+    marks.dropped.add(id);
     const saved = card.innerHTML;
     card.innerHTML = '<div class="dropped"><span>SIGNAL DISCARDED</span><button data-undo>UNDO</button></div>';
     card.querySelector('[data-undo]').onclick = () => {
       card.innerHTML = saved;
+      marks.dropped.delete(id);
       api.feedback(id, 'undo').catch(() => {});
     };
   } else if (kind === 'more') {
@@ -98,9 +105,11 @@ function handleAction(kind, card, btn) {
     const handle = card.dataset.author;
     const cards = [...document.querySelectorAll('[data-author]')].filter((c) => c.dataset.author === handle);
     cards.forEach((c) => { c.hidden = true; });
+    marks.muted.add(handle);
     api.feedback(id, 'mute', { author: handle }).catch(() => toast('FEEDBACK NOT SAVED'));
     toast(`MUTED ${handle}`, () => {
       cards.forEach((c) => { c.hidden = false; });
+      marks.muted.delete(handle);
       api.feedback(id, 'unmute', { author: handle }).catch(() => {});
     });
   } else if (kind === 'open') {
@@ -179,18 +188,77 @@ function show(tab) {
   shortsEl.hidden = true;
   feedEl.hidden = false;
 
-  let s = states[tab];
-  if (!s) s = states[tab] = { tab, meta, items: [], cursor: null, done: false, loading: false, error: false, filter: 'all', scroll: 0 };
+  const s = states[tab] || (states[tab] = newState(tab));
   state = s;
   renderShell(s);
-  if (s.items.length) {
-    appendItems(s, s.items);
-    renderEnd(s);
+  if (s.ready) {
+    drawList(s);
     requestAnimationFrame(() => window.scrollTo(0, s.scroll));
   } else {
     window.scrollTo(0, 0);
-    loadMore();
+    firstLoad(s).then(prefetchTabs);
   }
+}
+
+/** A tab holds one list per source, plus 'all'. Each has its own items and cursor. */
+const newList = (items = [], cursor = null) => ({ items, cursor, done: !cursor, loading: false, error: false });
+const newState = (tab) => ({
+  tab, meta: TABS.find((t) => t.id === tab), lists: { all: newList() }, sources: [], filter: 'all',
+  ready: false, loading: null, error: false, progress: '', scroll: 0,
+});
+const listOf = (s) => s.lists[s.filter] || s.lists.all;
+
+// The first load gets the top posts and the top few of every source in one request, then waits for the photos
+// you'd see first, so the page appears complete. Photos further down follow in ranking order.
+const FIRST_PHOTOS_MAX_MS = 10000;
+function firstLoad(s) {
+  if (!s.loading) s.loading = loadTab(s).finally(() => { s.loading = null; });
+  return s.loading;
+}
+async function loadTab(s) {
+  s.error = false;
+  s.progress = '';
+  if (state === s) renderEnd(s);
+  try {
+    const r = await api.feed(s.tab, null, { limit: CONFIG.firstPage, heads: CONFIG.heads });
+    const heads = r.sources || [];
+    await preload([...r.items.slice(0, 12), ...heads.flatMap((h) => h.items.slice(0, 2))], {
+      maxMs: FIRST_PHOTOS_MAX_MS,
+      onProgress: (n, total) => { s.progress = total ? `${n}/${total}` : ''; if (state === s) renderEnd(s); },
+    });
+    s.lists = { all: newList(r.items, r.next_cursor) };
+    for (const h of heads) s.lists[h.source] = newList(h.items, h.next_cursor);
+    s.sources = heads.map((h) => h.source);
+    if (!s.lists[s.filter]) s.filter = 'all';
+    s.ready = true;
+    preload([...r.items, ...heads.flatMap((h) => h.items)]);
+  } catch {
+    s.error = true;
+  }
+  if (state === s) { if (s.ready) drawList(s); else renderEnd(s); }
+}
+
+/** Once the tab you're on is up, get the other tabs ready too, one at a time. */
+let prefetching = false;
+async function prefetchTabs() {
+  if (prefetching || !state?.ready) return;
+  prefetching = true;
+  try {
+    for (const t of TABS) {
+      if (t.id === 'shorts') continue;
+      const s = states[t.id] || (states[t.id] = newState(t.id));
+      if (!s.ready) await firstLoad(s);
+    }
+  } finally { prefetching = false; }
+}
+
+function drawList(s) {
+  $('#list').innerHTML = '';
+  appendItems(s, listOf(s).items);
+  renderEnd(s);
+  // A fresh observer reports whether the end is already on screen.
+  sentinelObs.disconnect();
+  sentinelObs.observe($('#sentinel'));
 }
 
 function renderShell(s) {
@@ -205,12 +273,12 @@ function renderShell(s) {
     <div id="sentinel" aria-hidden="true"></div>
     <div id="end"></div>`;
   sentinelObs.disconnect();
-  sentinelObs.observe($('#sentinel'));
 }
 
 function appendItems(s, items) {
   const list = $('#list');
   // Shorts inside a text feed collapse into one horizontal strip at the first short's position.
+  items = items.filter((i) => !marks.dropped.has(i.id) && !marks.muted.has(i.author?.handle));
   const shortItems = items.filter((i) => i.kind === 'short');
   let html = '';
   let stripDone = false;
@@ -225,35 +293,31 @@ function appendItems(s, items) {
   list.querySelectorAll('.card:not([data-obs])').forEach((c) => {
     c.dataset.obs = '1';
     seenObs.observe(c);
+    if (marks.kept.has(c.dataset.id)) c.querySelector('[data-act="up"]')?.setAttribute('aria-pressed', 'true');
     const t = c.querySelector('.text.clamp');
     if (t && t.scrollHeight > t.clientHeight + 4) t.insertAdjacentHTML('afterend', '<button class="expand">EXPAND ▾</button>');
   });
-  $('#count').textContent = s.items.filter((i) => i.kind !== 'short').length + (s.items.some((i) => i.kind === 'short') ? 1 : 0);
+  const held = listOf(s).items;
+  $('#count').textContent = held.filter((i) => i.kind !== 'short').length + (held.some((i) => i.kind === 'short') ? 1 : 0);
   renderChips(s);
-  applyFilter(s);
 }
 
 function renderChips(s) {
-  const sources = [...new Set(s.items.filter((i) => i.kind !== 'short').map((i) => i.source))];
+  const { sources } = s;
   const el = $('#chips');
   if (sources.length < 2) { el.innerHTML = ''; return; }
   el.innerHTML = ['all', ...sources].map((src) =>
     `<button class="chip" data-filter="${esc(src)}" aria-pressed="${s.filter === src}">${src === 'all' ? 'ALL' : esc(srcLabel(src))}</button>`).join('');
 }
 
-function applyFilter(s) {
-  $('#list').querySelectorAll(':scope > [data-source]').forEach((el) => {
-    el.classList.toggle('filtered', s.filter !== 'all' && el.dataset.source !== s.filter);
-    el.style.display = el.classList.contains('filtered') ? 'none' : '';
-  });
-}
-
 function renderEnd(s) {
   const end = $('#end');
   if (!end) return;
-  if (s.loading) end.innerHTML = '<div class="scanning">SCANNING</div>';
-  else if (s.error) end.innerHTML = '<div class="err">UPLINK LOST<br><button class="btn" data-retry>RETRY</button></div>';
-  else if (s.done) {
+  const l = listOf(s);
+  if (!s.ready && !s.error) end.innerHTML = `<div class="scanning more-loading">SCANNING ${esc(s.progress)}</div>`;
+  else if (l.loading) end.innerHTML = '<div class="scanning">SCANNING</div>';
+  else if (s.error || l.error) end.innerHTML = '<div class="err">UPLINK LOST<br><button class="btn" data-retry>RETRY</button></div>';
+  else if (l.done) {
     const next = statusData?.next_sweep ? hhmm(new Date(statusData.next_sweep)) : '--:--';
     end.innerHTML = `<div class="eot">${radarSvg()}<b>END OF TRANSMISSION</b>YOU'RE CAUGHT UP · NEXT SWEEP ${esc(next)}</div>`;
   } else end.innerHTML = '';
@@ -261,37 +325,43 @@ function renderEnd(s) {
 
 async function loadMore() {
   const s = state;
-  if (!s || s.loading || s.done) return;
-  s.loading = true;
-  s.error = false;
+  if (!s) return;
+  if (!s.ready) { if (s.error) firstLoad(s).then(prefetchTabs); return; }
+  const source = s.filter;
+  const l = listOf(s);
+  if (l.loading || l.done) return;
+  const onScreen = () => state === s && s.ready && listOf(s) === l;
+  l.loading = true;
+  l.error = false;
   renderEnd(s);
   try {
-    const r = await api.feed(s.tab, s.cursor);
-    s.items.push(...r.items);
-    s.cursor = r.next_cursor;
-    s.done = !r.next_cursor;
-    if (state === s) appendItems(s, r.items);
+    const r = await api.feed(s.tab, l.cursor, source === 'all' ? {} : { source });
+    await preload(r.items, { maxMs: 4000 }); // whole cards, not cards that fill in
+    l.items.push(...r.items);
+    l.cursor = r.next_cursor;
+    l.done = !r.next_cursor;
+    if (onScreen()) appendItems(s, r.items);
   } catch {
-    s.error = true;
+    l.error = true;
   } finally {
-    s.loading = false;
-    if (state === s) {
+    l.loading = false;
+    if (onScreen()) {
       renderEnd(s);
-      // sentinel may still be on screen (short pages): keep going
+      // sentinel may still be near the screen (short pages): keep going
       const sen = $('#sentinel');
-      if (!s.done && !s.error && sen && sen.getBoundingClientRect().top < innerHeight + 800) loadMore();
+      if (!l.done && !l.error && sen && sen.getBoundingClientRect().top < innerHeight + AHEAD_PX) loadMore();
     }
   }
 }
 
-const sentinelObs = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) loadMore(); }, { rootMargin: '800px 0px' });
+const AHEAD_PX = 2500; // start on the next page this far before you reach it
+const sentinelObs = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) loadMore(); }, { rootMargin: `${AHEAD_PX}px 0px` });
 
 feedEl.addEventListener('click', (e) => {
   const chip = e.target.closest('.chip');
   if (chip && state) {
     state.filter = chip.dataset.filter;
-    renderChips(state);
-    applyFilter(state);
+    drawList(state);
     return;
   }
   const tile = e.target.closest('[data-short]');
@@ -391,6 +461,22 @@ detailEl.addEventListener('click', (e) => {
       .catch(() => toast('NOT SAVED'));
     return;
   }
+  const here = e.target.closest('a[data-detail]'); // already in this post's details
+  if (here) { e.preventDefault(); $('#comments')?.scrollIntoView({ behavior: 'smooth' }); return; }
+  const fold = e.target.closest('[data-fold]');
+  if (fold) {
+    const c = fold.closest('.cmt');
+    fold.setAttribute('aria-expanded', String(!c.classList.toggle('folded')));
+    // Walk the replies below it: hidden while any comment above them in the tree is folded.
+    let under = null;
+    for (const el of c.parentElement.querySelectorAll('.cmt')) {
+      const depth = Number(el.dataset.depth);
+      if (under !== null && depth > under) { el.hidden = true; continue; }
+      el.hidden = false;
+      under = el.classList.contains('folded') ? depth : null;
+    }
+    return;
+  }
   const img = e.target.closest('.img');
   if (img) { img.classList.toggle('true'); return; }
   if (detailClick(e)) return;
@@ -417,8 +503,10 @@ async function refreshLive() {
     fresh.dataset.obs = '1';
     seenObs.observe(fresh);
     if (before !== fresh.querySelector('.board')?.textContent) fresh.classList.add('flash');
-    const i = state.items.findIndex((x) => x.id === it.id);
-    if (i >= 0) state.items[i] = it;
+    for (const l of Object.values(state.lists)) {
+      const i = l.items.findIndex((x) => x.id === it.id);
+      if (i >= 0) l.items[i] = it;
+    }
   }
 }
 setInterval(refreshLive, 30000);
@@ -433,7 +521,17 @@ async function refresh() {
     await api.refreshNow(tab).catch(() => {}); // fresh scoreboards first (server rate-limits this)
     await loadStatus();
     if (tab === 'shorts') { shorts.reset(); await shorts.activate(); }
-    else { delete states[tab]; state = null; show(tab); }
+    else {
+      // The old list stays up until the new one is complete, then everything changes at once.
+      const s = newState(tab);
+      s.filter = states[tab]?.filter || 'all';
+      await firstLoad(s);
+      if (!s.ready) { toast('UPLINK LOST'); return; }
+      for (const t of Object.keys(states)) delete states[t];
+      states[tab] = s;
+      if (shownTab === tab) { state = null; show(tab); window.scrollTo(0, 0); } else if (shownTab !== 'shorts') show(shownTab);
+      prefetchTabs();
+    }
     toast('SWEEP COMPLETE');
   } finally {
     setTimeout(() => btn.classList.remove('busy'), 600);

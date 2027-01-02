@@ -1,9 +1,9 @@
 // Item -> HTML. Every string from the API goes through esc()/safeUrl()/safeSrc().
-import { esc, safeUrl, safeSrc, host, ago, compact, paras, radarSvg } from './util.js';
+import { esc, safeUrl, safeSrc, imageSrc, host, ago, compact, paras, radarSvg } from './util.js';
 
 const SRC = {
   x: 'X', instagram: 'IG', reddit: 'REDDIT', linkedin: 'LINKEDIN', bluesky: 'BSKY', hn: 'HN',
-  arxiv: 'ARXIV', rss: 'RSS', tiktok: 'TIKTOK', youtube: 'YT', espn: 'ESPN', wire: 'WIRE',
+  strava: 'STRAVA', arxiv: 'ARXIV', rss: 'RSS', tiktok: 'TIKTOK', youtube: 'YT', espn: 'ESPN', wire: 'WIRE',
 };
 export const srcLabel = (s) => SRC[s] || String(s || '?').toUpperCase();
 const srcTag = (s) => `<span class="src src-${esc(s)}">${esc(srcLabel(s))}</span>`;
@@ -30,14 +30,14 @@ const why = (item) => (item.llm?.why ? `<p class="why"><span>AI ›</span> ${esc
 function media(item, { trueColor = false } = {}) {
   const vid = (item.media || []).find((m) => m.type === 'video' && safeSrc(m.url));
   if (vid) {
-    const poster = safeSrc(vid.poster);
+    const poster = imageSrc(vid);
     return `<div class="media n1"><div class="vid"><video controls playsinline preload="none" src="${esc(safeSrc(vid.url))}"${poster ? ` poster="${esc(poster)}"` : ''}></video></div></div>`;
   }
-  const imgs = (item.media || []).filter((m) => m.type === 'image' && safeSrc(m.url));
+  const imgs = (item.media || []).filter((m) => m.type === 'image' && m.role !== 'map' && safeSrc(m.url));
   if (!imgs.length) return '';
   const n = Math.min(imgs.length, 4);
   return `<div class="media n${n}">${imgs.slice(0, 4).map((m) =>
-    `<button class="img${trueColor ? ' true' : ''}" aria-label="Toggle true color"><img src="${esc(safeSrc(m.url))}" alt="${esc(m.alt || '')}" loading="lazy" decoding="async"></button>`).join('')}</div>`;
+    `<button class="img${trueColor ? ' true' : ''}" aria-label="Toggle true color"><img src="${esc(imageSrc(m, n))}" alt="${esc(m.alt || '')}" decoding="async"></button>`).join('')}</div>`;
 }
 
 function duration(s) {
@@ -63,12 +63,24 @@ function activity(item) {
   return `<div class="activity">${parts.join(' · ')}</div>`;
 }
 
+/** Strava: the route drawn on a map, with the place. */
+function route(item) {
+  const map = (item.media || []).find((m) => m.role === 'map' && safeSrc(m.url));
+  const place = item.metrics?.location;
+  if (!map) return place ? `<div class="place">⌖ ${esc(place)}</div>` : '';
+  return `<figure class="route">${place ? `<figcaption class="place">⌖ ${esc(place)}</figcaption>` : ''}<img src="${
+    esc(imageSrc(map))}" alt="Route map${place ? `, ${esc(place)}` : ''}"></figure>`;
+}
+
 function metrics(item) {
   const m = item.metrics || {};
   const parts = [];
   if (m.score != null) parts.push(`▲ ${compact(m.score)} PTS`);
   if (m.likes != null) parts.push(`♥ ${compact(m.likes)}`);
-  if (m.comments != null) parts.push(`${compact(m.comments)} COMMENTS`);
+  if (m.comments != null) {
+    const label = `${compact(m.comments)} COMMENTS`;
+    parts.push(['reddit', 'hn'].includes(item.source) && m.comments ? `<a href="#" data-detail>${label} ›</a>` : label);
+  }
   if (m.reposts != null) parts.push(`${compact(m.reposts)} REPOSTS`);
   return parts.length ? `<div class="metrics">${parts.join(' · ')}</div>` : '';
 }
@@ -135,7 +147,7 @@ const card = (item, cls, inner) =>
   `<article class="card ${cls}" data-id="${esc(item.id)}" data-source="${esc(item.source)}" data-author="${esc(item.author?.handle || '')}">${inner}</article>`;
 
 function post(item) {
-  return card(item, `post${item.own ? ' own' : ''}`, meta(item) + body(item) + activity(item) + media(item) + metrics(item) + why(item) + actions(item));
+  return card(item, `post${item.own ? ' own' : ''}`, meta(item) + body(item) + activity(item) + route(item) + media(item) + metrics(item) + why(item) + actions(item));
 }
 
 function goal(item) {
@@ -282,7 +294,7 @@ export function renderDetail(item) {
       (item.title ? `<h3 class="title">${esc(item.title)}</h3>${item.url ? `<div class="domain">${esc(host(item.url))}</div>` : ''}` : '') +
       context(item, 'repost') + context(item, 'reply_to') + sum +
       (item.text ? `<div class="text">${paras(item.text)}</div>` : '') +
-      context(item, 'quote') +
+      context(item, 'quote') + activity(item) + route(item) +
       media(item, { trueColor: true }) + metrics(item) + why(item) +
       actions(item).replace('<button data-detail title="Details, article and comments">▤ VIEW</button>', ''));
   }
@@ -299,9 +311,16 @@ export function renderDetail(item) {
 export function renderComments(d) {
   const link = d.url ? `<a class="btn" href="${esc(safeUrl(d.url))}" target="_blank" rel="noopener noreferrer">OPEN THREAD ON SITE ↗</a>` : '';
   if (!d.comments?.length) return `<h4>// COMMENTS</h4><p class="dim small">${esc(d.note || 'No comments yet.')}</p>${link}`;
-  return `<h4>// COMMENTS · ${esc(d.total)}</h4>` + d.comments.map((c) =>
-    `<div class="cmt" style="--d:${Math.min(6, Number(c.depth) || 0)}">
-      <div class="cmt-meta"><b>${esc(c.author)}</b> · ${esc(ago(c.posted_at))}</div>
+  const held = d.total > d.comments.length ? ` · TOP ${d.comments.length}` : '';
+  const replies = (i) => {
+    let n = 0;
+    while (d.comments[i + 1 + n] && d.comments[i + 1 + n].depth > d.comments[i].depth) n += 1;
+    return n;
+  };
+  return `<h4>// COMMENTS · ${esc(d.total)}${held}${d.fetched_at ? ` · AS OF ${esc(ago(d.fetched_at))}` : ''}</h4>` + d.comments.map((c, i) =>
+    `<div class="cmt" data-depth="${Number(c.depth) || 0}" style="--d:${Math.min(6, Number(c.depth) || 0)}">
+      <button class="cmt-meta" data-fold aria-expanded="true" title="Hide or show this comment and its replies"><span class="fold"></span> <b>${esc(c.author || '[deleted]')}</b>${
+        c.score != null ? ` · ▲ ${esc(compact(c.score))}` : ''} · ${esc(ago(c.posted_at))}${replies(i) ? `<span class="kids"> · ${replies(i)} REPLIES HIDDEN</span>` : ''}</button>
       <div class="cmt-text">${linkify(paras(c.text))}</div>
     </div>`).join('') + link;
 }

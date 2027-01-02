@@ -51,8 +51,9 @@ const ITEMS = [
   },
   {
     id: 'st1', kind: 'post', source: 'strava', tabs: ['mixed', 'personal'], posted_at: ago(130),
-    author: { name: 'Sam Ortiz', handle: 'samortiz' }, title: 'Morning tempo', url: 'https://www.strava.com/',
-    metrics: { sport: 'run', distance_m: 10120, moving_s: 2875, elev_m: 64, likes: 12 },
+    author: { name: 'Sam Ortiz', handle: 'samortiz' }, title: 'Snow on the ridge, finally', url: 'https://www.strava.com/',
+    media: [{ type: 'image', role: 'map', url: wire(71, 1088, 436, 'ROUTE') }, img(72, 'RIDGE_01')],
+    metrics: { location: 'Provo, Utah', highlight: true, sport: 'run', distance_m: 10120, moving_s: 2875, elev_m: 64, likes: 12 },
   },
   {
     id: 'b1', kind: 'brief', source: 'wire', tabs: ['mixed', 'news'], posted_at: ago(150),
@@ -247,13 +248,19 @@ const ITEMS = [
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function feed(tab, cursor, limit = 8) {
+export async function feed(tab, cursor, limit = 8, { source, heads } = {}) {
   await delay(220);
-  const list = ITEMS.filter((i) => i.tabs.includes(tab));
+  const all = ITEMS.filter((i) => i.tabs.includes(tab));
+  const posts = all.filter((i) => i.kind !== 'short');
+  const list = source ? posts.filter((i) => i.source === source) : all;
   const start = Number(cursor) || 0;
   const items = list.slice(start, start + limit);
   const next = start + limit < list.length ? String(start + limit) : null;
-  return { items, next_cursor: next };
+  const sources = heads && [...new Set(posts.map((i) => i.source))].map((s) => {
+    const own = posts.filter((i) => i.source === s);
+    return { source: s, count: own.length, items: own.slice(0, heads), next_cursor: own.length > heads ? String(heads) : null };
+  });
+  return { items, next_cursor: next, ...(sources ? { sources } : {}) };
 }
 
 export async function items(ids) {
@@ -267,7 +274,7 @@ export async function item(id) {
   if (!it) throw new Error('not found');
   return {
     ...it,
-    comments_available: it.source === 'hn',
+    comments_available: ['hn', 'reddit'].includes(it.source),
     topics: [{ id: 1, label: 'Local LLMs', category: 'AI', state: 'follow' }, { id: 2, label: 'Model evaluation', category: 'AI', state: 'neutral' }],
     article: it.source === 'hn' || it.source === 'rss'
       ? 'This is simulated article text, standing in for the readable version of the linked page.\nIn live mode the server fetches the article, strips navigation and ads, and keeps the text so it reads here.\nLong articles show their reading time in the header above.'
@@ -278,11 +285,12 @@ export async function item(id) {
 export async function comments() {
   await delay(150);
   return {
-    total: 3,
+    total: 4,
     url: 'https://news.ycombinator.com/',
     comments: [
       { id: 'c1', author: 'kernel_panic', depth: 0, posted_at: ago(300), text: 'The data pipeline section is the real gem here. Most of the gains came from deduplication.' },
-      { id: 'c2', author: 'quant_goblin', depth: 1, posted_at: ago(250), text: 'Agreed. I saw the same thing training on a 24GB card: cleaner data beat a bigger model.' },
+      { id: 'c2', author: 'quant_goblin', score: 41, depth: 1, posted_at: ago(250), text: 'Agreed. I saw the same thing training on a 24GB card: cleaner data beat a bigger model.' },
+      { id: 'c4', author: 'kernel_panic', score: 12, depth: 2, posted_at: ago(240), text: 'Same card here. Dedupe first, always.' },
       { id: 'c3', author: 'lurker42', depth: 0, posted_at: ago(200), text: 'Write-up with numbers: https://example.com/numbers' },
     ],
   };

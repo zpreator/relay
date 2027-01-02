@@ -17,12 +17,14 @@ from typing import Literal
 import httpx
 import yaml
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from . import db
 from . import settings as relay_settings
+from . import thumbs
 from . import topics as relay_topics
 from .collect import espn
 from .rank import TABS, WINDOW, person_key, rank
@@ -40,7 +42,7 @@ def _startup() -> None:
 
 # ---------------------------------------------------------------- feed
 
-_rank_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_rank_cache: dict[tuple[str, str], tuple[float, list[str], dict[str, list[str]]]] = {}
 _rank_lock = threading.Lock()
 
 _CANDIDATES = """
@@ -53,6 +55,8 @@ WHERE (%(tab)s = ANY(tabs)
                                      OR source || ':' || lower(coalesce(author_name, '')) = ANY(%(people)s))))
   AND NOT EXISTS (SELECT 1 FROM item_topics it JOIN topics t ON t.id = it.topic_id
                   WHERE it.item_id = i.id AND t.state = 'avoid')
+  -- Strava: only the activities the worker marked as worth showing. The rest still count toward goals.
+  AND (source <> 'strava' OR metrics->>'highlight' = 'true')
   AND (%(tab)s <> 'mixed' OR coalesce((%(mix)s::jsonb ->> source)::float, 1) > 0)
   AND posted_at > %(since)s AND posted_at <= %(as_of)s + interval '1 hour'
   AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
@@ -97,15 +101,17 @@ def _shorts_order(conn, as_of: datetime) -> list[str]:
     return new + [CAUGHT_UP] + rest
 
 
-def _ranked(tab: str, as_of: datetime) -> list[str]:
+def _ranked(tab: str, as_of: datetime) -> tuple[list[str], dict[str, list[str]]]:
+    """Item ids best first, and the same order split by source (shorts aside) for the source buttons."""
     key = (tab, as_of.isoformat())
     with _rank_lock:
         hit = _rank_cache.get(key)
         if hit:
-            return hit[1]
+            return hit[1], hit[2]
     with db.pool.connection() as conn:
         if tab == "shorts":
             ids = _shorts_order(conn, as_of)
+            by_source: dict[str, list[str]] = {}
         else:
             prefs = relay_settings.load(conn)
             people = sorted({person_key(src, h) for src, hs in (prefs.get("people") or {}).items() for h in hs or []})
@@ -113,12 +119,17 @@ def _ranked(tab: str, as_of: datetime) -> list[str]:
             rows = conn.execute(_CANDIDATES, {"tab": tab, "as_of": as_of, "since": as_of - WINDOW[tab],
                                               "people": people, "mix": Jsonb(prefs.get("mix") or {})}).fetchall()
             ids = rank(rows, tab, as_of, prefs)
+            source_of = {r["id"]: r["source"] for r in rows if r["kind"] != "short"}
+            by_source = {}
+            for i in ids:
+                if i in source_of:
+                    by_source.setdefault(source_of[i], []).append(i)
     with _rank_lock:
-        _rank_cache[key] = (time.time(), ids)
+        _rank_cache[key] = (time.time(), ids, by_source)
         if len(_rank_cache) > 64:
             oldest = min(_rank_cache, key=lambda k: _rank_cache[k][0])
             _rank_cache.pop(oldest, None)
-    return ids
+    return ids, by_source
 
 
 def _enc(as_of: datetime, offset: int) -> str:
@@ -131,6 +142,14 @@ def _dec(cursor: str) -> tuple[datetime, int]:
         return datetime.fromisoformat(d["t"]), int(d["o"])
     except Exception as e:  # noqa: BLE001
         raise HTTPException(400, "bad cursor") from e
+
+
+def _with_thumbs(media: list[dict] | None) -> list[dict]:
+    out = []
+    for m in media or []:
+        t = thumbs.thumb_url(m.get("poster") if m.get("type") == "video" else m.get("url"))
+        out.append({**m, "thumb": t} if t else m)
+    return out
 
 
 def to_api(r: dict) -> dict:
@@ -146,12 +165,12 @@ def to_api(r: dict) -> dict:
         "title": r["title"],
         "text": r["body"],
         "url": r["url"],
-        "media": r["media"],
+        "media": _with_thumbs(r["media"]),
         "metrics": r["metrics"],
         "discovery": r["discovery"],
         "llm": {k: llm[k] for k in ("quality", "summary", "why", "tags") if llm.get(k) is not None},
         "excerpt": r.get("excerpt"),
-        "context": r.get("context") or [],
+        "context": [{**c, "media": _with_thumbs(c.get("media"))} for c in r.get("context") or []],
         "has_article": bool(r.get("article")),
         "own": bool(r.get("own")),
     }
@@ -171,20 +190,28 @@ def feed(
     tab: str = "mixed",
     cursor: str | None = None,
     limit: int = Query(8, ge=1, le=50),
+    source: str | None = Query(None, max_length=40),
+    heads: int = Query(0, ge=0, le=12),
 ):
+    """One page. `source` keeps one source; `heads` also returns the first few posts of every source, so the
+    app can switch between sources without asking again."""
     if tab not in TABS:
         raise HTTPException(400, "unknown tab")
     as_of, offset = _dec(cursor) if cursor else (db.utcnow().replace(microsecond=0), 0)
-    ids = _ranked(tab, as_of)
+    ids, by_source = _ranked(tab, as_of)
+    if source:
+        ids = by_source.get(source, [])
     page = ids[offset: offset + limit]
+    tops = {s: v[:heads] for s, v in by_source.items()} if heads and not source else {}
+    wanted = list({*page, *(i for v in tops.values() for i in v)})
     rows: dict[str, dict] = {}
-    if page:
+    if wanted:
         with db.pool.connection() as conn:
             for r in conn.execute(
                 """SELECT * FROM items i WHERE id = ANY(%s)
                    AND NOT EXISTS (SELECT 1 FROM dropped d WHERE d.item_id = i.id)
                    AND (author_handle IS NULL OR author_handle NOT IN (SELECT handle FROM mutes))""",
-                (page,),
+                (wanted,),
             ):
                 rows[r["id"]] = r
     nxt = offset + limit
@@ -195,7 +222,12 @@ def feed(
             out.append({"id": CAUGHT_UP, "kind": "marker", "marker": "caught_up", "new_count": ids.index(CAUGHT_UP)})
         elif i in rows:
             out.append(to_api(rows[i]))
-    return {"items": out, "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None}
+    res = {"items": out, "next_cursor": _enc(as_of, nxt) if nxt < len(ids) else None}
+    if heads:
+        res["sources"] = [{"source": s, "count": len(by_source[s]), "items": [to_api(rows[i]) for i in top if i in rows],
+                           "next_cursor": _enc(as_of, heads) if heads < len(by_source[s]) else None}
+                          for s, top in tops.items()]
+    return res
 
 
 def link_context(rows: list[dict]) -> None:
@@ -221,7 +253,7 @@ def item_detail(item_id: str):
     link_context([r])
     out = to_api(r)
     out["article"] = r["article"]
-    out["comments_available"] = r["source"] == "hn"
+    out["comments_available"] = r["source"] in ("hn", "reddit")
     with db.pool.connection() as conn:
         out["topics"] = conn.execute(
             """SELECT t.id, t.label, t.category, t.state FROM item_topics it JOIN topics t ON t.id = it.topic_id
@@ -241,11 +273,17 @@ def _hn_text(h: str | None) -> str:
 
 @app.get("/api/items/{item_id}/comments")
 def item_comments(item_id: str):
-    """Comment threads: Hacker News via its public Algolia API (cached 5 min)."""
+    """Comment threads: Hacker News via its public Algolia API (cached 5 min), Reddit as the worker stored them."""
     with db.pool.connection() as conn:
         r = conn.execute("SELECT source, external_id, url FROM items WHERE id = %s", (item_id,)).fetchone()
     if not r:
         raise HTTPException(404, "not found")
+    if r["source"] == "reddit":
+        with db.pool.connection() as conn:
+            t = conn.execute("SELECT total, thread, fetched_at FROM comments WHERE item_id = %s", (item_id,)).fetchone()
+        if not t:
+            return {"comments": [], "total": 0, "url": r["url"], "note": "Comments for this post haven't been collected yet."}
+        return {"comments": t["thread"], "total": t["total"], "url": r["url"], "fetched_at": t["fetched_at"].isoformat()}
     if r["source"] != "hn":
         return {"comments": [], "total": 0, "url": r["url"], "note": "Comments for this source aren't collected yet."}
     hit = _comment_cache.get(item_id)
@@ -588,7 +626,21 @@ async def media(file: UploadFile = File(...), sha256: str = Form(...)):
         tmp = path.with_suffix(".part")
         tmp.write_bytes(data)
         tmp.replace(path)
+    if thumbs.NAME.fullmatch(f"{digest[:2]}/{digest}.{ext}"):
+        for w in thumbs.WIDTHS:  # ready before the post shows up in the feed
+            await run_in_threadpool(thumbs.make, MEDIA_DIR, f"{digest[:2]}/{digest}.{ext}", w)
     return {"url": f"/media/Relay/{rel}"}
+
+
+@app.get("/api/thumb/{name:path}")
+def thumb(name: str, w: int = 1080):
+    if w not in thumbs.WIDTHS or not thumbs.NAME.fullmatch(name):
+        raise HTTPException(404, "not found")
+    path = thumbs.make(MEDIA_DIR, name, w)
+    if path is None:
+        raise HTTPException(404, "not found")
+    return FileResponse(path, media_type="image/webp" if path.suffix == ".webp" else None,
+                        headers={"Cache-Control": "public, max-age=2592000, immutable"})
 
 
 class WAuthor(BaseModel):
@@ -654,6 +706,40 @@ def ingest(body: Ingest):
     with db.pool.connection() as conn:
         new = db.upsert_items(conn, f"win-{body.source}", items, update=True)
     return {"accepted": new, "duplicates": len(items) - new}
+
+
+class WComment(BaseModel):
+    id: str = Field(max_length=40)
+    author: str | None = Field(default=None, max_length=200)
+    text: str = Field(max_length=10000)
+    score: int | None = None
+    posted_at: datetime | None = None
+    depth: int = Field(default=0, ge=0, le=20)
+
+
+class WThread(BaseModel):
+    external_id: str = Field(max_length=500)
+    total: int = Field(default=0, ge=0)
+    comments: list[WComment] = Field(max_length=300)
+
+
+class Threads(BaseModel):
+    source: Literal["reddit"]
+    threads: list[WThread] = Field(max_length=50)
+
+
+@app.post("/api/worker/comments", dependencies=[Depends(worker_auth)])
+def worker_comments(body: Threads):
+    """Comment threads for posts already ingested; a newer copy replaces the old one. Unknown posts are skipped."""
+    stored = 0
+    with db.pool.connection() as conn:
+        for t in body.threads:
+            stored += conn.execute(
+                """INSERT INTO comments (item_id, total, thread)
+                   SELECT id, %s, %s FROM items WHERE source = %s AND external_id = %s
+                   ON CONFLICT (item_id) DO UPDATE SET total = EXCLUDED.total, thread = EXCLUDED.thread, fetched_at = now()""",
+                (t.total, Jsonb([c.model_dump(mode="json") for c in t.comments]), body.source, t.external_id)).rowcount
+    return {"stored": stored}
 
 
 class WFollowed(BaseModel):

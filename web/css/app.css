@@ -306,6 +306,7 @@ details.full .text { margin-top: 6px; }
 .eot .radar { width: 84px; height: 84px; display: block; margin: 0 auto 12px; color: var(--fg-dim); }
 .eot b { display: block; font-weight: 400; color: var(--fg-hi); font-size: 24px; }
 .scanning { font: 20px/1 var(--font-display); letter-spacing: .12em; color: var(--fg-dim); text-align: center; padding: 24px 0; }
+.scanning.more-loading { min-height: 40vh; }
 .scanning::after { content: ""; animation: scan-dots 1.2s steps(1) infinite; }
 .err { text-align: center; padding: 24px 0; font: 20px/1.3 var(--font-display); letter-spacing: .08em; color: var(--red); }
 .btn { font: 18px/1 var(--font-display); letter-spacing: .1em; color: var(--fg-hi); border: 1px solid var(--fg-dim); padding: 7px 12px 6px; }
@@ -403,6 +404,12 @@ body.detail-open { overflow: hidden; }
 .comments .btn { display: inline-block; margin-top: 14px; text-decoration: none; }
 .cmt { margin: 0 0 12px calc(var(--d, 0) * 12px); padding: 2px 0 2px 10px; border-left: 2px solid var(--fg-faint); }
 .cmt-meta { font: 16px/1.2 var(--font-display); letter-spacing: .05em; color: var(--fg-dim); margin-bottom: 3px; }
+button.cmt-meta { display: block; width: 100%; text-align: left; padding: 4px 0; }
+.cmt .fold::before { content: "[-]"; }
+.cmt.folded .fold::before { content: "[+]"; }
+.cmt .kids, .cmt.folded .cmt-text { display: none; }
+.cmt.folded .kids { display: inline; }
+.cmt[hidden] { display: none; }
 .cmt-meta b { font-weight: 400; color: var(--fg-hi); }
 .cmt-text { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .cmt-text p { margin: 0 0 .6em; }
@@ -460,6 +467,11 @@ details.tcat[open] > summary span:first-child::before { content: "[−] "; }
 .card.goal .actions .btn { text-decoration: none; margin: 4px 0; }
 .activity { font: 18px/1.3 var(--font-display); letter-spacing: .06em; color: var(--fg); margin: 6px 0; }
 .activity b { font-weight: 400; color: var(--accent); }
+.route { margin: 8px 0 4px; }
+.route img { display: block; border: 1px solid var(--line); background: #000; width: 100%; height: auto; aspect-ratio: 5 / 2; object-fit: cover; }
+.place { font: 17px/1.2 var(--font-display); letter-spacing: .05em; color: var(--fg-hi); }
+.route .place { margin-bottom: 6px; }
+.metrics a { color: inherit; }
 
 /* ---------- Boot ---------- */
 .boot {

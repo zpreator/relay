@@ -19,10 +19,12 @@ const post = (path, body) => call(path, { method: 'POST', body: JSON.stringify(b
 
 export const api = {
   /** @returns {Promise<{items: object[], next_cursor: string|null}>} */
-  feed(tab, cursor) {
-    if (MOCK) return mock.feed(tab, cursor, CONFIG.pageSize);
-    const q = new URLSearchParams({ tab, limit: String(CONFIG.pageSize) });
+  feed(tab, cursor, { limit = CONFIG.pageSize, source, heads } = {}) {
+    if (MOCK) return mock.feed(tab, cursor, limit, { source, heads });
+    const q = new URLSearchParams({ tab, limit: String(limit) });
     if (cursor) q.set('cursor', cursor);
+    if (source) q.set('source', source);
+    if (heads) q.set('heads', String(heads));
     return call(`/api/feed?${q}`);
   },
   item(id) {
